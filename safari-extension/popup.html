@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>長按 2× 加速</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="card">
+    <header class="header">
+      <div class="brand">
+        <span class="badge">2× ▸▸</span>
+        <div>
+          <h1>長按 2× 加速</h1>
+          <p class="subtitle">單指按住影片右中位置即可加速</p>
+        </div>
+      </div>
+    </header>
+
+    <section class="site-box" id="site-section">
+      <div class="site-info">
+        <span class="label">目前網站</span>
+        <strong class="hostname" id="current-host">讀取中…</strong>
+      </div>
+      <label class="switch" aria-label="在這個網站啟用長按 2 倍速">
+        <input type="checkbox" id="site-toggle" checked />
+        <span class="slider"></span>
+      </label>
+    </section>
+
+    <p class="status-text" id="status-text">已在此網站啟用</p>
+
+    <section class="guide">
+      <div class="guide-title">觸控位置示意</div>
+      <div class="screen-preview" aria-hidden="true">
+        <div class="screen-play-icon">▶</div>
+        <div class="touch-zone">
+          <span>長按區</span>
+          <small>2×</small>
+        </div>
+        <div class="seekbar"></div>
+      </div>
+      <p class="guide-note">
+        影片播放中，用一隻手指按住<strong>右邊中間位置</strong>約 0.35 秒即加速至 2 倍；放手即恢復原速，不會誤停影片。
+      </p>
+    </section>
+
+    <section class="disabled-list-section" id="disabled-section" hidden>
+      <div class="guide-title">已停用的網站</div>
+      <ul class="disabled-list" id="disabled-list"></ul>
+    </section>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>
