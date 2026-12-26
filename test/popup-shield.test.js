@@ -249,3 +249,89 @@ test('neutralizes transparent hijack overlays over video WITHOUT removing DOM no
 
   shield.destroy();
 });
+
+test('blocks ads when CLOSING video or exiting fullscreen (after watching 10 min), fake × close button, form.submit(), and meta-refresh', () => {
+  const env = createShieldEnv('https://anime.example.com/watch/99');
+  const video = env.createVideo();
+  env.body.appendChild(video);
+
+  const submittedForms = [];
+  const formProto = {
+    submit() { submittedForms.push(this.action); },
+    requestSubmit() { submittedForms.push(this.action); },
+  };
+
+  const shield = Shield.createPopupShieldController({
+    window: env.win,
+    document: env.doc,
+    anchorPrototype: env.anchorProto,
+    formPrototype: formProto,
+    now: env.now,
+    setTimeout: env.win.setTimeout,
+    clearTimeout: env.win.clearTimeout,
+  });
+
+  // User watches video for 10 minutes (600,000ms) -> initial touch window expired long ago!
+  env.doc.dispatch('play', { target: video });
+  env.advanceTime(600000);
+
+  // User exits native fullscreen and closes/removes the video modal!
+  env.doc.dispatch('webkitendfullscreen', { target: video });
+  env.body.removeChild(video);
+
+  // 1. Site tries window.open pop-under right when user closes the video -> MUST BE BLOCKED!
+  const fakeW = env.win.open('https://close-video-ad.xyz/jump', '_blank');
+  assert.equal(env.openedUrls.length, 0, 'close-video window.open must be blocked');
+  assert.ok(fakeW && fakeW.closed === false);
+
+  // 2. Site tries hidden form.submit() pop-under -> MUST BE BLOCKED!
+  const spamForm = Object.assign(Object.create(formProto), {
+    action: 'https://form-popunder.biz/go',
+    target: '_blank',
+    isConnected: false,
+  });
+  spamForm.submit();
+  spamForm.requestSubmit();
+  assert.equal(submittedForms.length, 0, 'cross-site form.submit pop-under must be blocked');
+  assert.equal(shield.getStats().blockedFormSubmit, 2);
+
+  // Same-site form.submit still works!
+  const searchForm = Object.assign(Object.create(formProto), {
+    action: 'https://anime.example.com/search',
+    target: '_self',
+    isConnected: true,
+  });
+  searchForm.submit();
+  assert.equal(submittedForms.length, 1);
+
+  // 3. Fake close button `<a href="https://evil-close.xyz" target="_blank">×</a>` -> MUST BE BLOCKED!
+  const fakeCloseLink = env.createMockElement('a');
+  fakeCloseLink.href = 'https://evil-close.xyz/ad';
+  fakeCloseLink.target = '_blank';
+  fakeCloseLink.textContent = '×';
+  env.body.appendChild(fakeCloseLink);
+  const closeClick = {
+    target: fakeCloseLink,
+    clientX: 370,
+    clientY: 20,
+    isTrusted: true,
+    cancelable: true,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+  };
+  env.win.dispatch('click', closeClick);
+  assert.equal(closeClick.defaultPrevented, true, 'fake × close button ad redirect must be blocked');
+
+  // 4. Dynamically injected cross-site <meta http-equiv="refresh"> -> neutralized!
+  const meta = env.createMockElement('meta');
+  meta.setAttribute('http-equiv', 'refresh');
+  meta.setAttribute('content', '0;url=https://meta-hijack.xyz/ad');
+  env.body.appendChild(meta);
+  shield.neutralizeOverlaysAtPoint();
+  assert.equal(meta.parentNode, null, 'cross-site meta-refresh redirect must be removed');
+  assert.equal(shield.getStats().blockedMetaRefresh, 1);
+
+  shield.destroy();
+});

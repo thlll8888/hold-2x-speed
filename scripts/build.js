@@ -116,11 +116,11 @@ ${coreSource}
 fs.writeFileSync(EXT_OUT, extensionContent, 'utf8');
 console.log('Built:', EXT_OUT);
 
-// 2) Script 1: Standalone iOS/iPadOS Safari Userscript — Video Gestures (v2.0.0)
+// 2) Script 1: Standalone iOS/iPadOS Safari Userscript — Video Gestures (v2.0.1)
 const gesturesUserscript = `// ==UserScript==
 // @name         睇片手勢神器：長按 2×＋滑動進度條＋雙擊 10 秒＋原生全螢幕
 // @namespace    https://github.com/thlll8888/hold-2x-speed
-// @version      2.0.0
+// @version      2.0.1
 // @description  在任何播放中影片：右中長按 2× 加速、左右滑動拉進度條、左右雙擊倒退/快轉 10 秒、右上角一鍵切換蘋果原生全螢幕（支援 iframe 與 Shadow DOM）。
 // @match        *://*/*
 // @run-at       document-start
@@ -283,14 +283,14 @@ ${coreSource}
 fs.writeFileSync(GESTURES_USERSCRIPT_OUT, gesturesUserscript, 'utf8');
 console.log('Built:', GESTURES_USERSCRIPT_OUT);
 
-// 3) Script 2: Standalone iOS/iPadOS Safari Userscript — Popup & Click-Hijack Shield (v1.0.0)
-// Uses `@inject-into auto` + `@grant none` so window.open & anchor.click interception runs
-// directly in the webpage's JavaScript world (and falls back cleanly on strict-CSP sites).
+// 3) Script 2: Standalone iOS/iPadOS Safari Userscript — Popup & Click-Hijack Shield (v1.1.0)
+// Uses `@inject-into auto` + `@grant none` so window.open, anchor.click, & form.submit interception
+// runs directly in the webpage's JavaScript world (and falls back cleanly on strict-CSP sites).
 const shieldUserscript = `// ==UserScript==
 // @name         防亂跳廣告頁護盾 (Video Popup Shield)
 // @namespace    https://github.com/thlll8888/hold-2x-speed
-// @version      1.0.0
-// @description  睇片時攔截偷偷彈出的陌生廣告分頁與影片上方透明誤觸層，不觸發網站反 AdBlock 封鎖，並附「仍要開啟」防誤殺提示。
+// @version      1.1.0
+// @description  開片、睇片同閂片時攔截偷偷彈出的陌生廣告分頁、假關閉掣跳轉與透明誤觸層，不觸發網站反 AdBlock 封鎖，並附「仍要開啟」防誤殺提示。
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  auto

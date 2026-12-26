@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Browser Verification — Hold 2x & Popup Shield</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; background: #111; color: #fff; padding: 16px; }
+    #player-wrap { position: relative; width: 380px; height: 220px; background: #000; border: 1px solid #333; }
+    video { width: 100%; height: 100%; display: block; object-fit: cover; }
+    #ad-overlay { position: absolute; inset: 0; opacity: 0; z-index: 500; display: block; }
+    #fake-close { position: fixed; top: 10px; right: 10px; padding: 8px 12px; background: #333; color: #fff; text-decoration: none; }
+    #real-close { margin-top: 12px; padding: 8px 14px; font-size: 14px; }
+    #results { margin-top: 16px; font-family: monospace; white-space: pre-wrap; background: #1c1c22; padding: 12px; border-radius: 8px; }
+  </style>
+  <script>
+    // Instrument window.open BEFORE popup-shield loads so we can detect any leaked popups!
+    window.__testMetrics = {
+      leakedPopups: [],
+      leakedFormSubmits: [],
+      fsCalls: 0,
+      videoClickPaused: 0,
+      uncaughtErrors: [],
+    };
+    window.addEventListener('error', (e) => window.__testMetrics.uncaughtErrors.push(String(e.message || e)));
+    window.open = function (url) {
+      window.__testMetrics.leakedPopups.push(String(url));
+      return { real: true, url };
+    };
+    HTMLFormElement.prototype.submit = function () {
+      window.__testMetrics.leakedFormSubmits.push(this.action);
+    };
+  </script>
+  <!-- Load the ACTUAL built Userscripts -->
+  <script src="/userscript/popup-shield.user.js"></script>
+  <script src="/userscript/hold-2x-speed.user.js"></script>
+</head>
+<body>
+  <h2>Live Browser Test Harness</h2>
+  <div id="player-wrap">
+    <video id="vid" playsinline muted controls></video>
+    <a id="ad-overlay" href="https://evil-overlay-ad.xyz/jump" target="_blank"></a>
+  </div>
+  <a id="fake-close" href="https://evil-fake-close.xyz/ad" target="_blank">×</a>
+  <button id="real-close" type="button">Close Video Modal (with ad trap)</button>
+  <pre id="results">Ready...</pre>
+
+  <script>
+    // Create a real playable video blob/stream (synthesized MP4-like canvas stream or mock-duration)
+    // Using MediaRecorder / captureStream or a tiny valid generated video so readyState & playbackRate are 100% native!
+    const video = document.getElementById('vid');
+    const resultsEl = document.getElementById('results');
+
+    // Attach simulated iOS webkitEnterFullscreen to verify single-fire + cooldown in real DOM
+    video.webkitSupportsFullscreen = true;
+    video.webkitDisplayingFullscreen = false;
+    video.webkitEnterFullscreen = function () {
+      window.__testMetrics.fsCalls += 1;
+    };
+
+    video.addEventListener('click', () => {
+      window.__testMetrics.videoClickPaused += 1;
+    });
+
+    document.getElementById('real-close').addEventListener('click', () => {
+      // Simulate a hostile streaming site closing the video modal AND firing 3 ad traps at once!
+      const v = document.getElementById('vid');
+      if (v) {
+        v.pause();
+        v.dispatchEvent(new Event('webkitendfullscreen', { bubbles: true }));
+        v.remove();
+      }
+      window.open('https://close-modal-popunder.xyz/ad', '_blank');
+      const w2 = window.open('about:blank', '_blank');
+      if (w2 && w2.location) w2.location.href = 'https://close-2step-ad.biz/go';
+      const f = document.createElement('form');
+      f.action = 'https://close-form-ad.top/go';
+      f.target = '_blank';
+      f.submit();
+    });
+
+    async function setupPlayableVideo() {
+      // Generate a real 4-second WebM video via MediaRecorder so duration, currentTime, readyState, playbackRate are 100% real browser APIs!
+      const canvas = document.createElement('canvas');
+      canvas.width = 320;
+      canvas.height = 180;
+      const ctx = canvas.getContext('2d');
+      let frame = 0;
+      const stream = canvas.captureStream(15);
+      const chunks = [];
+      const rec = new MediaRecorder(stream, { mimeType: 'video/webm' });
+      rec.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+
+      const recorded = new Promise((resolve) => {
+        rec.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
+      });
+
+      rec.start();
+      for (let i = 0; i < 12; i++) {
+        ctx.fillStyle = i % 2 === 0 ? '#1e3a8a' : '#2563eb';
+        ctx.fillRect(0, 0, 320, 180);
+        ctx.fillStyle = '#fff';
+        ctx.font = '24px sans-serif';
+        ctx.fillText('Frame ' + (++frame), 100, 95);
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      rec.stop();
+      const blob = await recorded;
+      video.src = URL.createObjectURL(blob);
+      video.loop = true;
+      await new Promise((resolve) => {
+        video.onloadeddata = resolve;
+      });
+      await video.play();
+      // Give Chromium a finite duration if WebM header lacks duration
+      if (!Number.isFinite(video.duration)) {
+        Object.defineProperty(video, 'duration', { value: 300, configurable: true });
+      }
+    }
+
+    function dispatchTouch(type, target, x, y, id = 1, active = true) {
+      const touch = new Touch({
+        identifier: id,
+        target,
+        clientX: x,
+        clientY: y,
+        pageX: x,
+        pageY: y,
+      });
+      const touches = active ? [touch] : [];
+      const evt = new TouchEvent(type, {
+        touches,
+        targetTouches: touches,
+        changedTouches: [touch],
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(evt);
+      return evt;
+    }
+
+    window.runLiveVerification = async function () {
+      const log = [];
+      await setupPlayableVideo();
+      const rect = video.getBoundingClientRect();
+      log.push('Video ready: ' + rect.width + 'x' + rect.height + ', readyState=' + video.readyState + ', paused=' + video.paused);
+
+      // 1. Test transparent ad overlay neutralization + right-middle 2x hold
+      const rx = rect.left + rect.width * 0.82;
+      const ry = rect.top + rect.height * 0.50;
+      dispatchTouch('touchstart', video, rx, ry, 1, true);
+      const adOverlayStyle = getComputedStyle(document.getElementById('ad-overlay')).pointerEvents;
+      log.push('Ad overlay neutralized pointer-events=' + adOverlayStyle);
+
+      await new Promise((r) => setTimeout(r, 420));
+      const rateDuringHold = video.playbackRate;
+      const uiHost = document.getElementById('__hold2x_ui_host__');
+      const pillVisible = Boolean(uiHost && uiHost.shadowRoot.querySelector('.hold2x-pill.visible'));
+      log.push('2x hold rate=' + rateDuringHold + ', pillVisible=' + pillVisible);
+
+      dispatchTouch('touchend', video, rx, ry, 1, false);
+      const rateAfterRelease = video.playbackRate;
+      video.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      log.push('After release rate=' + rateAfterRelease + ', accidentalClicks=' + window.__testMetrics.videoClickPaused);
+
+      // Wait for post-release suppression window
+      await new Promise((r) => setTimeout(r, 650));
+
+      // 2. Test double-tap right (+10s)
+      video.currentTime = 0.5;
+      dispatchTouch('touchstart', video, rx, ry, 2, true);
+      await new Promise((r) => setTimeout(r, 40));
+      dispatchTouch('touchend', video, rx, ry, 2, false);
+      await new Promise((r) => setTimeout(r, 80));
+      dispatchTouch('touchstart', video, rx, ry, 3, true);
+      await new Promise((r) => setTimeout(r, 40));
+      dispatchTouch('touchend', video, rx, ry, 3, false);
+      log.push('After right double-tap currentTime=' + video.currentTime.toFixed(2));
+
+      // 3. Test native fullscreen button rapid double-click (must fire ONLY ONCE)
+      const fsBtn = uiHost && uiHost.shadowRoot.querySelector('.hold2x-fs-btn');
+      const fsVisibleBefore = fsBtn ? getComputedStyle(fsBtn).display : 'missing';
+      if (fsBtn) {
+        fsBtn.click();
+        fsBtn.click(); // rapid 2nd click must be blocked by 1200ms cooldown!
+      }
+      log.push('Fullscreen btn before=' + fsVisibleBefore + ', fsCallsAfterDoubleClick=' + window.__testMetrics.fsCalls);
+
+      // 4. Test fake close × anchor click
+      const fakeClose = document.getElementById('fake-close');
+      const fakeCloseEvt = new MouseEvent('click', { bubbles: true, cancelable: true });
+      fakeClose.dispatchEvent(fakeCloseEvt);
+      log.push('Fake close × defaultPrevented=' + fakeCloseEvt.defaultPrevented);
+
+      // 5. Test closing video modal with 3 simultaneous ad traps (window.open, about:blank, form.submit)
+      document.getElementById('real-close').click();
+      const shieldHost = document.getElementById('__popshield_ui_host__');
+      const toastVisible = Boolean(shieldHost && shieldHost.shadowRoot.querySelector('.popshield-toast.visible'));
+      log.push('Close-video leakedPopups=' + window.__testMetrics.leakedPopups.length +
+               ', leakedForms=' + window.__testMetrics.leakedFormSubmits.length +
+               ', shieldToastVisible=' + toastVisible +
+               ', uncaughtErrors=' + window.__testMetrics.uncaughtErrors.length);
+
+      const summary = {
+        adOverlayNeutralized: adOverlayStyle === 'none',
+        rateDuringHold,
+        pillVisible,
+        rateAfterRelease,
+        accidentalClicks: window.__testMetrics.videoClickPaused,
+        fsCallsAfterDoubleClick: window.__testMetrics.fsCalls,
+        fakeCloseBlocked: fakeCloseEvt.defaultPrevented,
+        leakedPopups: window.__testMetrics.leakedPopups.length,
+        leakedForms: window.__testMetrics.leakedFormSubmits.length,
+        toastVisible,
+        uncaughtErrors: window.__testMetrics.uncaughtErrors,
+      };
+      resultsEl.textContent = log.join('\n') + '\n\nSUMMARY:\n' + JSON.stringify(summary, null, 2);
+      window.__liveTestDone = summary;
+      return summary;
+    };
+
+    window.addEventListener('load', () => {
+      window.runLiveVerification().catch((err) => {
+        resultsEl.textContent = 'ERROR: ' + String(err && err.stack || err);
+      });
+    });
+  </script>
+</body>
+</html>

@@ -300,14 +300,28 @@
   }
 
   /**
-   * Triggers native iOS/iPadOS fullscreen first, with standard Fullscreen API fallback.
+   * Triggers native iOS/iPadOS fullscreen safely, preventing WebKit crashes and reloads:
+   * - Never invokes webkitEnterFullscreen() on unready, empty, or unsupported videos.
+   * - Never re-enters if already displaying fullscreen.
    */
   function triggerNativeFullscreen(video) {
     if (!video) return { ok: false, reason: 'no_video' };
+    if (video.isConnected === false) return { ok: false, reason: 'detached' };
+    if (video.webkitDisplayingFullscreen) return { ok: true, method: 'already_fullscreen' };
+
     try {
       if (typeof video.webkitEnterFullscreen === 'function') {
+        // On iOS Safari, calling webkitEnterFullscreen() when webkitSupportsFullscreen is false
+        // or before a video frame is decoded (readyState < 2 / videoWidth === 0) can crash WebKit
+        // and cause Safari to reload the page.
         if (video.webkitSupportsFullscreen === false) {
           return { ok: false, reason: 'unsupported' };
+        }
+        if (typeof video.readyState === 'number' && video.readyState < 2 && !(video.currentTime > 0)) {
+          return { ok: false, reason: 'not_ready' };
+        }
+        if (typeof video.videoWidth === 'number' && video.videoWidth === 0 && typeof video.videoHeight === 'number' && video.videoHeight === 0) {
+          return { ok: false, reason: 'no_video_track' };
         }
         video.webkitEnterFullscreen();
         return { ok: true, method: 'webkitEnterFullscreen' };
@@ -532,10 +546,8 @@
             width: 34px;
             height: 34px;
             border-radius: 10px;
-            border: 1px solid rgba(255, 255, 255, 0.22);
-            background: rgba(16, 16, 20, 0.72);
-            -webkit-backdrop-filter: blur(10px);
-            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.24);
+            background: rgba(18, 18, 24, 0.82);
             color: #ffffff;
             font-size: 16px;
             font-weight: 700;
@@ -544,7 +556,7 @@
             cursor: pointer;
             pointer-events: auto;
             touch-action: manipulation;
-            opacity: 0.38;
+            opacity: 0.42;
             transition: opacity 180ms ease, transform 120ms ease;
             -webkit-tap-highlight-color: transparent;
             -webkit-user-select: none;
@@ -565,7 +577,7 @@
             transform: translateX(-50%) translateY(8px);
             padding: 8px 14px;
             border-radius: 999px;
-            background: rgba(16, 16, 20, 0.86);
+            background: rgba(16, 16, 20, 0.88);
             border: 1px solid rgba(255, 255, 255, 0.16);
             color: #ffffff;
             font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", sans-serif;
@@ -632,7 +644,9 @@
         fsBtn.setAttribute('aria-label', '切換系統原生全螢幕');
         fsBtn.textContent = '⤢';
 
-        function handleFsActivate(e) {
+        let lastFsTriggerAt = -Infinity;
+
+        function handleFsClick(e) {
           if (e) {
             if (e.cancelable) e.preventDefault();
             e.stopPropagation();
@@ -640,22 +654,38 @@
               e.stopImmediatePropagation();
             }
           }
-          if (!fsTargetVideo) return;
-          const res = triggerNativeFullscreen(fsTargetVideo);
+          const now = timers.now ? timers.now() : Date.now();
+          // Strict 1200ms cooldown prevents double-firing webkitEnterFullscreen() (which crashes iOS Safari)
+          if (now - lastFsTriggerAt < 1200) return;
+          lastFsTriggerAt = now;
+
+          const target = fsTargetVideo;
+          if (!target) return;
+
+          // Hide all floating overlays BEFORE invoking AVPlayer fullscreen transition
+          hideSpeed();
+          hideScrub();
+          hideFullscreenButton();
+
+          const res = triggerNativeFullscreen(target);
           if (!res.ok) {
-            showToast('此影片不支援系統全螢幕');
+            if (res.reason === 'not_ready') {
+              showToast('影片載入中，請先播放再切換全螢幕');
+            } else {
+              showToast('此影片唔支援系統全螢幕，可用左右滑動拉進度條');
+            }
           }
         }
 
-        // Prevent touchstart from bubbling to video gestures, fire fullscreen cleanly on touchend/click
+        // Prevent touchstart from triggering video gestures; ONLY trigger fullscreen on single `click`
+        // (Apple officially requires click/user-gesture and avoids double-firing touchend + click!)
         fsBtn.addEventListener('touchstart', function (e) {
           e.stopPropagation();
           if (typeof e.stopImmediatePropagation === 'function') {
             e.stopImmediatePropagation();
           }
         });
-        fsBtn.addEventListener('touchend', handleFsActivate);
-        fsBtn.addEventListener('click', handleFsActivate);
+        fsBtn.addEventListener('click', handleFsClick);
 
         // 5. Toast
         toastEl = doc.createElement('div');
@@ -769,8 +799,15 @@
         doc.fullscreenElement ||
         doc.webkitFullscreenElement ||
         video.webkitDisplayingFullscreen ||
+        video.webkitSupportsFullscreen === false ||
         !isVisibleVideo(video, win, config)
       ) {
+        hideFullscreenButton();
+        return;
+      }
+
+      // Only show the native fullscreen button once the video actually has playable media
+      if (typeof video.readyState === 'number' && video.readyState < 2 && !(video.currentTime > 0)) {
         hideFullscreenButton();
         return;
       }
@@ -884,9 +921,11 @@
     }
 
     let enabled = opts.enabled !== false;
+    let nativeFullscreenActive = false;
     const ui = createUiController(doc, win, config, {
       setTimeout: setTimer,
       clearTimeout: clearTimer,
+      now: nowFn,
     });
 
     const state = {
@@ -1223,7 +1262,7 @@
     }
 
     function refreshFullscreenButton(preferredVideo, brighten) {
-      if (!enabled || !config.enableNativeFullscreenButton) {
+      if (!enabled || !config.enableNativeFullscreenButton || nativeFullscreenActive) {
         ui.hideFullscreenButton();
         return;
       }
@@ -1475,6 +1514,17 @@
       refreshFullscreenButton(null, false);
     }
 
+    function onWebkitBeginFullscreen() {
+      nativeFullscreenActive = true;
+      if (state.phase !== 'idle') deactivate(false, false);
+      ui.hideFullscreenButton();
+    }
+
+    function onWebkitEndFullscreen() {
+      nativeFullscreenActive = false;
+      scheduleFullscreenSync();
+    }
+
     // Attach listeners in capture phase so we run before player overlays
     win.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
     win.addEventListener('touchmove', onTouchMove, { capture: true, passive: true });
@@ -1491,6 +1541,8 @@
     doc.addEventListener('play', onDocumentPlay, true);
     doc.addEventListener('fullscreenchange', onFullscreenChange);
     doc.addEventListener('webkitfullscreenchange', onFullscreenChange);
+    doc.addEventListener('webkitbeginfullscreen', onWebkitBeginFullscreen, true);
+    doc.addEventListener('webkitendfullscreen', onWebkitEndFullscreen, true);
     win.addEventListener('scroll', scheduleFullscreenSync, { passive: true });
     win.addEventListener('resize', scheduleFullscreenSync, { passive: true });
 
@@ -1548,6 +1600,8 @@
       doc.removeEventListener('play', onDocumentPlay, true);
       doc.removeEventListener('fullscreenchange', onFullscreenChange);
       doc.removeEventListener('webkitfullscreenchange', onFullscreenChange);
+      doc.removeEventListener('webkitbeginfullscreen', onWebkitBeginFullscreen, true);
+      doc.removeEventListener('webkitendfullscreen', onWebkitEndFullscreen, true);
       win.removeEventListener('scroll', scheduleFullscreenSync);
       win.removeEventListener('resize', scheduleFullscreenSync);
       win.removeEventListener('blur', onVisibilityOrBlur);

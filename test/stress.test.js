@@ -377,8 +377,10 @@ test('STRESS: Both scripts (Video Gestures + Popup Shield) run together for 500 
       // Popup Shield scan must NEVER neutralize the gesture script's fullscreen button!
       shield.neutralizeOverlaysAtPoint(360, 115);
       assert.notEqual(fsBtn.style.pointerEvents, 'none');
+      env.advanceTime(1300);
+      gestures.refreshFullscreenButton(video, true);
       const prevFsCount = video._fsCalls.length;
-      fsBtn.dispatch('touchend', env.makeTouchEvent([], [], fsBtn));
+      fsBtn.dispatch('click', env.makeTouchEvent([], [], fsBtn));
       assert.equal(video._fsCalls.length, prevFsCount + 1);
     } else {
       // Verify random jitter doesn't throw

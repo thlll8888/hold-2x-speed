@@ -218,7 +218,7 @@ test('left/right double-tap seeks ±10s with rapid tap chaining, center stays un
   ctrl.destroy();
 });
 
-test('native fullscreen button calls webkitEnterFullscreen, falls back cleanly, and never triggers video gestures', () => {
+test('native fullscreen button calls webkitEnterFullscreen once on click with 1200ms cooldown, refuses unready/unsupported videos', () => {
   const env = createMockEnv();
   const video = env.createVideo({ currentTime: 30, duration: 300 });
   env.body.appendChild(video);
@@ -237,21 +237,41 @@ test('native fullscreen button calls webkitEnterFullscreen, falls back cleanly, 
   assert.ok(fsBtn, 'fullscreen button should exist');
   assert.equal(fsBtn.style.display, 'inline-flex');
 
-  // Tap fullscreen button -> synchronously calls webkitEnterFullscreen
-  const clickEvt = env.makeTouchEvent([], [], fsBtn);
-  fsBtn.dispatch('touchend', clickEvt);
+  // Rapid double click + touchend must ONLY call webkitEnterFullscreen ONCE (prevents iOS Safari crash!)
+  fsBtn.dispatch('touchend', env.makeTouchEvent([], [], fsBtn));
+  fsBtn.dispatch('click', env.makeTouchEvent([], [], fsBtn));
+  fsBtn.dispatch('click', env.makeTouchEvent([], [], fsBtn));
   assert.deepEqual(video._fsCalls, ['webkitEnterFullscreen']);
+  assert.equal(fsBtn.style.display, 'none', 'overlay must hide before entering native fullscreen');
 
-  // Video without webkitEnterFullscreen falls back to requestFullscreen
+  // After 1200ms cooldown, desktop video without webkitEnterFullscreen falls back to requestFullscreen
+  env.advanceTime(1300);
   const desktopVideo = env.createVideo({ noWebkitFs: true, withStandardFs: true });
   env.body.appendChild(desktopVideo);
   ctrl.refreshFullscreenButton(desktopVideo, true);
   fsBtn.dispatch('click', env.makeTouchEvent([], [], fsBtn));
   assert.deepEqual(desktopVideo._fsCalls, ['requestFullscreen']);
 
-  // Hide button automatically when document enters fullscreen
-  env.doc.fullscreenElement = desktopVideo;
-  env.doc.dispatch('fullscreenchange', {});
+  // Unsupported video (webkitSupportsFullscreen === false) hides button and refuses trigger
+  env.advanceTime(1300);
+  const unsupportedVideo = env.createVideo({ webkitSupportsFullscreen: false });
+  env.body.appendChild(unsupportedVideo);
+  ctrl.refreshFullscreenButton(unsupportedVideo, true);
+  assert.equal(fsBtn.style.display, 'none');
+  const directRes = Core.triggerNativeFullscreen(unsupportedVideo);
+  assert.equal(directRes.ok, false);
+  assert.equal(directRes.reason, 'unsupported');
+
+  // Detached video refuses cleanly
+  const unreadyVideo = env.createVideo({ readyState: 0, currentTime: 0 });
+  assert.equal(Core.triggerNativeFullscreen(unreadyVideo).reason, 'detached');
+  // Connected unready video refuses cleanly
+  env.body.appendChild(unreadyVideo);
+  assert.equal(Core.triggerNativeFullscreen(unreadyVideo).reason, 'not_ready');
+
+  // Hide button automatically when document enters fullscreen or webkitbeginfullscreen fires
+  env.doc.dispatch('webkitbeginfullscreen', { target: video });
+  ctrl.refreshFullscreenButton(video, true);
   assert.equal(fsBtn.style.display, 'none');
 
   ctrl.destroy();
