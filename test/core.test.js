@@ -315,6 +315,52 @@ test('Shadow DOM video detection & multi-touch/disable cleanup work across all g
   ctrl.destroy();
 });
 
+test('fullscreen button hides immediately during scroll, reappears cleanly after settle, and never clings when video top scrolls off-screen', () => {
+  const env = createMockEnv();
+  let rect = { left: 0, top: 120, width: 390, height: 220, right: 390, bottom: 340 };
+  const video = env.createVideo({ currentTime: 20, duration: 300 });
+  video.getBoundingClientRect = () => rect;
+  env.body.appendChild(video);
+
+  const ctrl = Core.createHold2xController({
+    window: env.win,
+    document: env.doc,
+    now: env.now,
+    setTimeout: env.win.setTimeout,
+    clearTimeout: env.win.clearTimeout,
+  });
+
+  env.doc.dispatch('play', { target: video });
+  const fsBtn = ctrl._ui._getFsButton();
+  assert.equal(fsBtn.style.display, 'inline-flex');
+  assert.equal(fsBtn.style.top, '128px');
+
+  // Simulate rapid continuous scrolling -> button MUST hide immediately and stay hidden mid-scroll!
+  for (let s = 0; s < 5; s++) {
+    rect = { left: 0, top: 120 + (s + 1) * 20, width: 390, height: 220, right: 390, bottom: 340 + (s + 1) * 20 };
+    env.win.dispatch('scroll', {});
+    assert.equal(fsBtn.style.display, 'none', 'must stay hidden while actively scrolling');
+    env.advanceTime(80);
+  }
+
+  // Still hidden 160ms after last scroll (80ms from loop + 80ms)
+  env.advanceTime(80);
+  assert.equal(fsBtn.style.display, 'none');
+
+  // Once scroll settles (200ms >= 180ms after last scroll), reappears cleanly at exact new video top!
+  env.advanceTime(40);
+  assert.equal(fsBtn.style.display, 'inline-flex');
+  assert.equal(fsBtn.style.top, '228px');
+
+  // Scroll video top edge above viewport (rect.top = -80) -> MUST stay hidden instead of clinging to top!
+  rect = { left: 0, top: -80, width: 390, height: 220, right: 390, bottom: 140 };
+  env.win.dispatch('scroll', {});
+  env.advanceTime(250);
+  assert.equal(fsBtn.style.display, 'none', 'must NOT cling to top of viewport when video top is scrolled off-screen');
+
+  ctrl.destroy();
+});
+
 test('formatTime and hostname normalization edge cases', () => {
   assert.equal(Core.formatTime(0), '0:00');
   assert.equal(Core.formatTime(65), '1:05');

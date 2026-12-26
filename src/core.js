@@ -821,12 +821,24 @@
         return;
       }
 
-      if (!ensureMounted() || !fsBtn) return;
-
       const vw = win.innerWidth || 390;
       const vh = win.innerHeight || 844;
-      const btnLeft = clamp(rect.right - 42, 8, Math.max(8, vw - 42));
-      const btnTop = clamp(rect.top + 8, 8, Math.max(8, vh - 42));
+      const btnLeft = rect.right - 42;
+      const btnTop = rect.top + 8;
+
+      // If the video's top-right corner has scrolled out of the visible viewport,
+      // hide the button cleanly instead of pinning/clamping it to the screen edge!
+      if (
+        btnTop < 2 ||
+        btnTop + 34 > vh - 2 ||
+        btnLeft < 2 ||
+        btnLeft + 34 > vw - 2
+      ) {
+        hideFullscreenButton();
+        return;
+      }
+
+      if (!ensureMounted() || !fsBtn) return;
 
       fsTargetVideo = video;
       fsBtn.style.left = Math.round(btnLeft) + 'px';
@@ -1289,12 +1301,21 @@
       }
     }
 
-    function scheduleFullscreenSync() {
-      if (state.fsSyncTimer !== null) return;
+    function scheduleFullscreenSync(hideImmediately) {
+      if (hideImmediately) {
+        ui.hideFullscreenButton();
+      }
+      if (state.fsSyncTimer !== null) {
+        clearTimer(state.fsSyncTimer);
+      }
       state.fsSyncTimer = setTimer(function () {
         state.fsSyncTimer = null;
         refreshFullscreenButton(null, false);
-      }, 120);
+      }, 180);
+    }
+
+    function onScrollOrResize() {
+      scheduleFullscreenSync(true);
     }
 
     function onTouchStart(e) {
@@ -1522,7 +1543,7 @@
 
     function onWebkitEndFullscreen() {
       nativeFullscreenActive = false;
-      scheduleFullscreenSync();
+      scheduleFullscreenSync(false);
     }
 
     // Attach listeners in capture phase so we run before player overlays
@@ -1543,8 +1564,13 @@
     doc.addEventListener('webkitfullscreenchange', onFullscreenChange);
     doc.addEventListener('webkitbeginfullscreen', onWebkitBeginFullscreen, true);
     doc.addEventListener('webkitendfullscreen', onWebkitEndFullscreen, true);
-    win.addEventListener('scroll', scheduleFullscreenSync, { passive: true });
-    win.addEventListener('resize', scheduleFullscreenSync, { passive: true });
+    // Capture-phase scroll catches BOTH window scrolling and inner scrollable containers
+    win.addEventListener('scroll', onScrollOrResize, { capture: true, passive: true });
+    win.addEventListener('resize', onScrollOrResize, { passive: true });
+    if (win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
+      win.visualViewport.addEventListener('scroll', onScrollOrResize, { passive: true });
+      win.visualViewport.addEventListener('resize', onScrollOrResize, { passive: true });
+    }
 
     win.addEventListener('blur', onVisibilityOrBlur);
     win.addEventListener('pagehide', onVisibilityOrBlur);
@@ -1602,8 +1628,12 @@
       doc.removeEventListener('webkitfullscreenchange', onFullscreenChange);
       doc.removeEventListener('webkitbeginfullscreen', onWebkitBeginFullscreen, true);
       doc.removeEventListener('webkitendfullscreen', onWebkitEndFullscreen, true);
-      win.removeEventListener('scroll', scheduleFullscreenSync);
-      win.removeEventListener('resize', scheduleFullscreenSync);
+      win.removeEventListener('scroll', onScrollOrResize, { capture: true });
+      win.removeEventListener('resize', onScrollOrResize);
+      if (win.visualViewport && typeof win.visualViewport.removeEventListener === 'function') {
+        win.visualViewport.removeEventListener('scroll', onScrollOrResize);
+        win.visualViewport.removeEventListener('resize', onScrollOrResize);
+      }
       win.removeEventListener('blur', onVisibilityOrBlur);
       win.removeEventListener('pagehide', onVisibilityOrBlur);
       doc.removeEventListener('visibilitychange', onVisibilityChange);

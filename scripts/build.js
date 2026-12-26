@@ -116,11 +116,11 @@ ${coreSource}
 fs.writeFileSync(EXT_OUT, extensionContent, 'utf8');
 console.log('Built:', EXT_OUT);
 
-// 2) Script 1: Standalone iOS/iPadOS Safari Userscript — Video Gestures (v2.0.1)
+// 2) Script 1: Standalone iOS/iPadOS Safari Userscript — Video Gestures (v2.0.2)
 const gesturesUserscript = `// ==UserScript==
 // @name         睇片手勢神器：長按 2×＋滑動進度條＋雙擊 10 秒＋原生全螢幕
 // @namespace    https://github.com/thlll8888/hold-2x-speed
-// @version      2.0.1
+// @version      2.0.2
 // @description  在任何播放中影片：右中長按 2× 加速、左右滑動拉進度條、左右雙擊倒退/快轉 10 秒、右上角一鍵切換蘋果原生全螢幕（支援 iframe 與 Shadow DOM）。
 // @match        *://*/*
 // @run-at       document-start
