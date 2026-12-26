@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Build script that packages src/core.js into:
- *   1. safari-extension/content.js  (Safari Web Extension MV3 content script)
- *   2. userscript/hold-2x-speed.user.js (Standalone iOS Safari Userscript for Stay / Userscripts)
+ * Build script that packages:
+ *   1. safari-extension/content.js        (Safari Web Extension MV3 content script)
+ *   2. userscript/hold-2x-speed.user.js   (Script 1: Video Gestures + Native Fullscreen)
+ *   3. userscript/popup-shield.user.js    (Script 2: Anti-Popunder & Click-Hijack Shield)
  */
 'use strict';
 
@@ -11,15 +12,20 @@ const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
 const CORE_PATH = path.join(ROOT, 'src', 'core.js');
+const SHIELD_PATH = path.join(ROOT, 'src', 'popup-shield.js');
 const EXT_OUT = path.join(ROOT, 'safari-extension', 'content.js');
 const USERSCRIPT_DIR = path.join(ROOT, 'userscript');
-const USERSCRIPT_OUT = path.join(USERSCRIPT_DIR, 'hold-2x-speed.user.js');
+const GESTURES_USERSCRIPT_OUT = path.join(USERSCRIPT_DIR, 'hold-2x-speed.user.js');
+const SHIELD_USERSCRIPT_OUT = path.join(USERSCRIPT_DIR, 'popup-shield.user.js');
 
 const coreSource = fs.readFileSync(CORE_PATH, 'utf8').trim();
+const shieldSource = fs.readFileSync(SHIELD_PATH, 'utf8').trim();
 
-// 1) Build Safari Web Extension content script
+fs.mkdirSync(USERSCRIPT_DIR, { recursive: true });
+
+// 1) Safari Web Extension content script (Video Gestures v2.0.0)
 const extensionContent = `/**
- * Hold 2x Speed — Safari Web Extension Content Script
+ * Hold 2x Speed & Video Gestures — Safari Web Extension Content Script (v2.0.0)
  * Auto-generated from src/core.js via scripts/build.js
  */
 (function () {
@@ -65,7 +71,6 @@ ${coreSource}
     }
   }
 
-  // Ask background script for the true top-level tab hostname (works across cross-origin iframes)
   if (api && api.runtime && typeof api.runtime.sendMessage === 'function') {
     try {
       if (typeof browser !== 'undefined' && api === browser) {
@@ -76,12 +81,9 @@ ${coreSource}
       } else {
         api.runtime.sendMessage({ type: 'GET_FRAME_STATE' }, handleFrameStateResponse);
       }
-    } catch (_) {
-      // Fallback to direct storage read below
-    }
+    } catch (_) {}
   }
 
-  // Also check storage directly & listen for live updates from popup
   if (api && api.storage && api.storage.local) {
     try {
       const res = api.storage.local.get({ [STORAGE_KEY]: [] });
@@ -98,7 +100,6 @@ ${coreSource}
     }
   }
 
-  // Instant update when popup toggles the current tab
   if (api && api.runtime && api.runtime.onMessage) {
     api.runtime.onMessage.addListener((message) => {
       if (!message || message.type !== 'SITE_TOGGLED') return;
@@ -115,14 +116,12 @@ ${coreSource}
 fs.writeFileSync(EXT_OUT, extensionContent, 'utf8');
 console.log('Built:', EXT_OUT);
 
-// 2) Build Standalone iOS Safari Userscript (for Stay / Userscripts app)
-fs.mkdirSync(USERSCRIPT_DIR, { recursive: true });
-
-const userscriptContent = `// ==UserScript==
-// @name         長按 2× 加速 (Hold 2x Speed)
+// 2) Script 1: Standalone iOS/iPadOS Safari Userscript — Video Gestures (v2.0.0)
+const gesturesUserscript = `// ==UserScript==
+// @name         睇片手勢神器：長按 2×＋滑動進度條＋雙擊 10 秒＋原生全螢幕
 // @namespace    https://github.com/thlll8888/hold-2x-speed
-// @version      1.0.1
-// @description  在任何播放中的影片右中位置單指長按即可 2 倍速播放，放手即時恢復原速（支援 iframe 與 Shadow DOM）。
+// @version      2.0.0
+// @description  在任何播放中影片：右中長按 2× 加速、左右滑動拉進度條、左右雙擊倒退/快轉 10 秒、右上角一鍵切換蘋果原生全螢幕（支援 iframe 與 Shadow DOM）。
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -219,14 +218,12 @@ ${coreSource}
     enabled: isEnabledForList(readDisabledSitesSync()),
   });
 
-  // Sync async GM.getValue storage (used by Userscripts Safari on iOS/iPadOS)
   readDisabledSitesAsync()
     .then((list) => {
       controller.setEnabled(isEnabledForList(list));
     })
     .catch(() => {});
 
-  // Notify embedded iframes when top page toggles site state
   window.addEventListener('message', (event) => {
     const data = event && event.data;
     if (!data || data.__hold2x !== true || data.type !== 'SITE_TOGGLED') return;
@@ -247,7 +244,6 @@ ${coreSource}
     } catch (_) {}
   }
 
-  // Register a one-click toggle inside Stay / Tampermonkey menu on the top page
   let menuCommandId = null;
 
   async function refreshMenu() {
@@ -262,8 +258,8 @@ ${coreSource}
     const currentList = await readDisabledSitesAsync();
     const currentlyEnabled = isEnabledForList(currentList);
     const label = currentlyEnabled
-      ? '停用此網站的長按 2×（' + frameHost + '）'
-      : '重新啟用此網站的長按 2×（' + frameHost + '）';
+      ? '停用此網站的睇片手勢（' + frameHost + '）'
+      : '重新啟用此網站的睇片手勢（' + frameHost + '）';
 
     menuCommandId = GM_registerMenuCommand(label, async () => {
       const list = new Set(await readDisabledSitesAsync());
@@ -284,5 +280,43 @@ ${coreSource}
 })();
 `;
 
-fs.writeFileSync(USERSCRIPT_OUT, userscriptContent, 'utf8');
-console.log('Built:', USERSCRIPT_OUT);
+fs.writeFileSync(GESTURES_USERSCRIPT_OUT, gesturesUserscript, 'utf8');
+console.log('Built:', GESTURES_USERSCRIPT_OUT);
+
+// 3) Script 2: Standalone iOS/iPadOS Safari Userscript — Popup & Click-Hijack Shield (v1.0.0)
+// Uses `@inject-into auto` + `@grant none` so window.open & anchor.click interception runs
+// directly in the webpage's JavaScript world (and falls back cleanly on strict-CSP sites).
+const shieldUserscript = `// ==UserScript==
+// @name         防亂跳廣告頁護盾 (Video Popup Shield)
+// @namespace    https://github.com/thlll8888/hold-2x-speed
+// @version      1.0.0
+// @description  睇片時攔截偷偷彈出的陌生廣告分頁與影片上方透明誤觸層，不觸發網站反 AdBlock 封鎖，並附「仍要開啟」防誤殺提示。
+// @match        *://*/*
+// @run-at       document-start
+// @inject-into  auto
+// @updateURL    https://raw.githubusercontent.com/thlll8888/hold-2x-speed/main/userscript/popup-shield.user.js
+// @downloadURL  https://raw.githubusercontent.com/thlll8888/hold-2x-speed/main/userscript/popup-shield.user.js
+// @grant        none
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  if (window.__popupShieldUserscriptInitialized) return;
+  window.__popupShieldUserscriptInitialized = true;
+
+${shieldSource}
+
+  const Shield = window.PopupShieldCore;
+  if (!Shield) return;
+
+  Shield.createPopupShieldController({
+    window,
+    document,
+    enabled: true,
+  });
+})();
+`;
+
+fs.writeFileSync(SHIELD_USERSCRIPT_OUT, shieldUserscript, 'utf8');
+console.log('Built:', SHIELD_USERSCRIPT_OUT);

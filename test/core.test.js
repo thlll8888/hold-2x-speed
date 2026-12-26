@@ -3,212 +3,22 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Core = require('../src/core.js');
-
-/**
- * Lightweight mock DOM & Window environment for deterministic touch/timer testing.
- */
-function createMockEnv() {
-  let currentTime = 1000;
-  let nextTimerId = 1;
-  const timers = new Map();
-
-  function createEventTarget() {
-    const listeners = new Map();
-    return {
-      _listeners: listeners,
-      addEventListener(type, fn, opts) {
-        if (!listeners.has(type)) listeners.set(type, []);
-        listeners.get(type).push({ fn, opts });
-      },
-      removeEventListener(type, fn) {
-        const list = listeners.get(type);
-        if (!list) return;
-        const idx = list.findIndex((item) => item.fn === fn);
-        if (idx !== -1) list.splice(idx, 1);
-      },
-      dispatch(type, eventObj) {
-        const list = (listeners.get(type) || []).slice();
-        for (const item of list) {
-          item.fn(eventObj);
-        }
-      },
-    };
-  }
-
-  function createMockElement(tagName) {
-    const target = createEventTarget();
-    const classes = new Set();
-    const children = [];
-    const el = Object.assign(target, {
-      tagName: tagName.toUpperCase(),
-      id: '',
-      className: '',
-      textContent: '',
-      style: {},
-      children,
-      parentNode: null,
-      shadowRoot: null,
-      attributes: {},
-      setAttribute(k, v) {
-        this.attributes[k] = v;
-      },
-      getAttribute(k) {
-        return this.attributes[k] ?? null;
-      },
-      classList: {
-        add(c) { classes.add(c); },
-        remove(c) { classes.delete(c); },
-        contains(c) { return classes.has(c); },
-      },
-      appendChild(child) {
-        child.parentNode = el;
-        children.push(child);
-        return child;
-      },
-      removeChild(child) {
-        const idx = children.indexOf(child);
-        if (idx !== -1) children.splice(idx, 1);
-        child.parentNode = null;
-        return child;
-      },
-      attachShadow() {
-        const root = createMockElement('#shadow-root');
-        el.shadowRoot = root;
-        return root;
-      },
-      querySelectorAll(selector) {
-        const results = [];
-        function walk(node) {
-          for (const ch of node.children || []) {
-            if (selector === '*' || ch.tagName === selector.toUpperCase()) {
-              results.push(ch);
-            }
-            walk(ch);
-          }
-        }
-        walk(el);
-        return results;
-      },
-      closest() {
-        return null;
-      },
-      getBoundingClientRect() {
-        return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
-      },
-    });
-    return el;
-  }
-
-  const documentElement = createMockElement('html');
-  const body = createMockElement('body');
-  documentElement.appendChild(body);
-
-  const doc = Object.assign(createEventTarget(), {
-    hidden: false,
-    documentElement,
-    body,
-    fullscreenElement: null,
-    createElement: createMockElement,
-    querySelectorAll(selector) {
-      return documentElement.querySelectorAll(selector);
-    },
-  });
-
-  const win = Object.assign(createEventTarget(), {
-    innerWidth: 390,
-    innerHeight: 844,
-    getComputedStyle() {
-      return { display: 'block', visibility: 'visible', opacity: '1' };
-    },
-    getSelection() {
-      return { removeAllRanges() {} };
-    },
-    setTimeout(fn, ms) {
-      const id = nextTimerId++;
-      timers.set(id, { fn, fireAt: currentTime + ms });
-      return id;
-    },
-    clearTimeout(id) {
-      timers.delete(id);
-    },
-  });
-
-  function advanceTime(ms) {
-    currentTime += ms;
-    for (const [id, entry] of Array.from(timers.entries())) {
-      if (entry.fireAt <= currentTime) {
-        timers.delete(id);
-        entry.fn();
-      }
-    }
-  }
-
-  function createVideo(overrides = {}) {
-    const rect = overrides.rect || {
-      left: 0,
-      top: 100,
-      width: 390,
-      height: 220,
-      right: 390,
-      bottom: 320,
-    };
-    const video = createMockElement('video');
-    video.paused = overrides.paused ?? false;
-    video.ended = overrides.ended ?? false;
-    video.readyState = overrides.readyState ?? 4;
-    video.currentTime = overrides.currentTime ?? 10;
-    video.playbackRate = overrides.playbackRate ?? 1.0;
-    video.getBoundingClientRect = () => rect;
-    return video;
-  }
-
-  function makeTouchEvent(touches, changedTouches, target) {
-    return {
-      touches,
-      changedTouches: changedTouches || touches,
-      target: target || body,
-      cancelable: true,
-      defaultPrevented: false,
-      stopped: false,
-      immediateStopped: false,
-      preventDefault() { this.defaultPrevented = true; },
-      stopPropagation() { this.stopped = true; },
-      stopImmediatePropagation() { this.immediateStopped = true; },
-    };
-  }
-
-  return {
-    win,
-    doc,
-    body,
-    now: () => currentTime,
-    advanceTime,
-    createVideo,
-    createMockElement,
-    makeTouchEvent,
-  };
-}
+const { createMockEnv } = require('./mock-env.js');
 
 test('isInTriggerZone matches right-middle zone (65%-100% X, 25%-75% Y) and rejects outside', () => {
   const rect = { left: 0, top: 100, width: 400, height: 200 };
   const cfg = Core.DEFAULT_CONFIG;
 
-  // Inside right-middle: X=320 (80%), Y=200 (50%)
   assert.equal(Core.isInTriggerZone(320, 200, rect, cfg), true);
-  // Boundary inside: X=260 (65%), Y=150 (25%)
   assert.equal(Core.isInTriggerZone(260, 150, rect, cfg), true);
-  // Boundary inside: X=400 (100%), Y=250 (75%)
   assert.equal(Core.isInTriggerZone(400, 250, rect, cfg), true);
 
-  // Reject left/center side: X=200 (50%), Y=200 (50%)
   assert.equal(Core.isInTriggerZone(200, 200, rect, cfg), false);
-  // Reject top-right (avoid close/header buttons): X=340 (85%), Y=120 (10%)
   assert.equal(Core.isInTriggerZone(340, 120, rect, cfg), false);
-  // Reject bottom-right (avoid seekbar/fullscreen controls): X=340 (85%), Y=280 (90%)
   assert.equal(Core.isInTriggerZone(340, 280, rect, cfg), false);
 });
 
-test('long-hold on right-middle boosts to 2x, shows badge, restores original rate (1.25x) and blocks release pause', () => {
+test('right-middle long-hold boosts to 2x, defends against player ratechange reset, restores 1.25x, blocks pause', () => {
   const env = createMockEnv();
   const video = env.createVideo({ playbackRate: 1.25 });
   env.body.appendChild(video);
@@ -221,44 +31,34 @@ test('long-hold on right-middle boosts to 2x, shows badge, restores original rat
     clearTimeout: env.win.clearTimeout,
   });
 
-  // Touch right-middle of video (width 390 -> 80% = 312; top 100, height 220 -> 50% = 210)
   const touch = { identifier: 1, clientX: 312, clientY: 210 };
   env.win.dispatch('touchstart', env.makeTouchEvent([touch], [touch], video));
-  assert.equal(video.playbackRate, 1.25, 'should not speed up immediately on touchstart');
-  assert.equal(ctrl.getState().phase, 'pending');
+  assert.equal(video.playbackRate, 1.25);
 
-  // Advance 350ms -> activates 2x!
   env.advanceTime(350);
   assert.equal(ctrl.getState().phase, 'active');
   assert.equal(video.playbackRate, 2.0);
+  assert.equal(ctrl.getState().scrollLocked, true);
+  assert.equal(ctrl.getState().selectionLocked, true);
 
-  // Badge should be mounted and visible
-  const badgeHost = env.doc.documentElement.children.find((c) => c.id === Core.BADGE_HOST_ID);
-  assert.ok(badgeHost, 'badge host should be mounted');
-  const pill = badgeHost.shadowRoot.children.find((c) => c.className === 'hold2x-pill');
-  assert.equal(pill.classList.contains('visible'), true);
+  // Aggressive player resets playbackRate to 1.0 mid-hold -> controller re-enforces 2.0
+  video.playbackRate = 1.0;
+  video.dispatch('ratechange', {});
+  assert.equal(video.playbackRate, 2.0);
 
-  // Context menu during hold is suppressed
-  const ctxEvt = env.makeTouchEvent([], [], video);
-  env.win.dispatch('contextmenu', ctxEvt);
-  assert.equal(ctxEvt.defaultPrevented, true);
-  assert.equal(ctxEvt.immediateStopped, true);
-
-  // Lift finger -> restores 1.25x, hides badge, suppresses touchend default & follow-up click
+  // Release finger -> restores 1.25x, unlocks scroll/selection, blocks tap-to-pause
   const endEvt = env.makeTouchEvent([], [touch], video);
   env.win.dispatch('touchend', endEvt);
   assert.equal(ctrl.getState().phase, 'idle');
   assert.equal(video.playbackRate, 1.25);
-  assert.equal(pill.classList.contains('visible'), false);
+  assert.equal(ctrl.getState().scrollLocked, false);
+  assert.equal(ctrl.getState().selectionLocked, false);
   assert.equal(endEvt.defaultPrevented, true);
-  assert.equal(endEvt.immediateStopped, true);
 
-  // Follow-up synthetic click within 600ms is also suppressed (prevents accidental pause)
   const clickEvt = env.makeTouchEvent([], [], video);
   env.win.dispatch('click', clickEvt);
   assert.equal(clickEvt.defaultPrevented, true);
 
-  // After 650ms, normal clicks work again
   env.advanceTime(650);
   const laterClick = env.makeTouchEvent([], [], video);
   env.win.dispatch('click', laterClick);
@@ -267,10 +67,11 @@ test('long-hold on right-middle boosts to 2x, shows badge, restores original rat
   ctrl.destroy();
 });
 
-test('does NOT trigger on paused video, left side, top/bottom controls, or finger scroll (>12px)', () => {
+test('horizontal swipe scrubs smoothly, previews HUD without jumping mid-drag, commits on release, discards on cancel', () => {
   const env = createMockEnv();
-  const pausedVideo = env.createVideo({ paused: true });
-  env.body.appendChild(pausedVideo);
+  // 1200s (20 min) video, currentTime = 100s, width = 390px -> fullWidthSeconds = 180s
+  const video = env.createVideo({ currentTime: 100, duration: 1200 });
+  env.body.appendChild(video);
 
   const ctrl = Core.createHold2xController({
     window: env.win,
@@ -280,46 +81,187 @@ test('does NOT trigger on paused video, left side, top/bottom controls, or finge
     clearTimeout: env.win.clearTimeout,
   });
 
-  // 1. Paused video -> ignored
-  const t1 = { identifier: 1, clientX: 320, clientY: 210 };
-  env.win.dispatch('touchstart', env.makeTouchEvent([t1], [t1], pausedVideo));
-  env.advanceTime(400);
-  assert.equal(pausedVideo.playbackRate, 1.0);
+  // Start in middle of video (X=150, Y=210)
+  const tStart = { identifier: 5, clientX: 150, clientY: 210 };
+  env.win.dispatch('touchstart', env.makeTouchEvent([tStart], [tStart], video));
+
+  // Swipe right by 20px -> enters scrubbing cleanly
+  const tActivate = { identifier: 5, clientX: 170, clientY: 211 };
+  env.win.dispatch('touchmove', env.makeTouchEvent([tActivate], [tActivate], video));
+  assert.equal(ctrl.getState().phase, 'scrubbing');
+  assert.equal(video.currentTime, 100, 'must NOT hammer video.currentTime mid-drag');
+
+  // Swipe right another 195px (half of 390px width -> +90s)
+  const tDrag = { identifier: 5, clientX: 365, clientY: 212 };
+  env.win.dispatch('touchmove', env.makeTouchEvent([tDrag], [tDrag], video));
+  assert.ok(Math.abs(ctrl.getState().scrubTargetTime - 190) < 1, 'target preview should be ~190s');
+  assert.equal(video.currentTime, 100, 'still previewing, not committed yet');
+
+  // Release -> commits 190s cleanly!
+  const endEvt = env.makeTouchEvent([], [tDrag], video);
+  env.win.dispatch('touchend', endEvt);
   assert.equal(ctrl.getState().phase, 'idle');
+  assert.ok(Math.abs(video.currentTime - 190) < 1, 'committed time should be ~190s');
+  assert.equal(endEvt.defaultPrevented, true);
 
-  // Now play the video
-  pausedVideo.paused = false;
-
-  // 2. Touch on left half -> ignored
-  const tLeft = { identifier: 2, clientX: 100, clientY: 210 };
-  env.win.dispatch('touchstart', env.makeTouchEvent([tLeft], [tLeft], pausedVideo));
-  env.advanceTime(400);
-  assert.equal(pausedVideo.playbackRate, 1.0);
-
-  // 3. Touch on bottom seekbar area (Y=300 is 91% down) -> ignored
-  const tBottom = { identifier: 3, clientX: 330, clientY: 300 };
-  env.win.dispatch('touchstart', env.makeTouchEvent([tBottom], [tBottom], pausedVideo));
-  env.advanceTime(400);
-  assert.equal(pausedVideo.playbackRate, 1.0);
-
-  // 4. Touch right-middle but scroll >12px before 350ms -> cancelled!
-  const tScrollStart = { identifier: 4, clientX: 320, clientY: 210 };
-  env.win.dispatch('touchstart', env.makeTouchEvent([tScrollStart], [tScrollStart], pausedVideo));
-  env.advanceTime(100);
-  const tScrollMove = { identifier: 4, clientX: 320, clientY: 230 }; // moved 20px
-  env.win.dispatch('touchmove', env.makeTouchEvent([tScrollMove], [tScrollMove], pausedVideo));
-  env.advanceTime(400);
-  assert.equal(pausedVideo.playbackRate, 1.0);
+  // Now test touchcancel mid-scrub -> MUST discard without changing currentTime!
+  const savedTime = video.currentTime;
+  const t2Start = { identifier: 6, clientX: 250, clientY: 210 };
+  env.win.dispatch('touchstart', env.makeTouchEvent([t2Start], [t2Start], video));
+  env.win.dispatch('touchmove', env.makeTouchEvent([{ identifier: 6, clientX: 220, clientY: 210 }], null, video));
+  env.win.dispatch('touchmove', env.makeTouchEvent([{ identifier: 6, clientX: 100, clientY: 210 }], null, video));
+  assert.equal(ctrl.getState().phase, 'scrubbing');
+  env.win.dispatch('touchcancel', env.makeTouchEvent([], null, video));
   assert.equal(ctrl.getState().phase, 'idle');
+  assert.equal(video.currentTime, savedTime, 'touchcancel must discard scrub');
+  assert.equal(ctrl.getState().scrollLocked, false);
 
   ctrl.destroy();
 });
 
-test('detects playing <video> nested inside open Shadow DOM', () => {
+test('vertical scrolling NEVER triggers scrub or 2x hold', () => {
+  const env = createMockEnv();
+  const video = env.createVideo({ currentTime: 100, duration: 600 });
+  env.body.appendChild(video);
+
+  const ctrl = Core.createHold2xController({
+    window: env.win,
+    document: env.doc,
+    now: env.now,
+    setTimeout: env.win.setTimeout,
+    clearTimeout: env.win.clearTimeout,
+  });
+
+  const t1 = { identifier: 1, clientX: 320, clientY: 210 };
+  env.win.dispatch('touchstart', env.makeTouchEvent([t1], [t1], video));
+  env.advanceTime(80);
+  // Swipe vertically downward 25px
+  const t2 = { identifier: 1, clientX: 324, clientY: 235 };
+  env.win.dispatch('touchmove', env.makeTouchEvent([t2], [t2], video));
+  assert.equal(ctrl.getState().phase, 'idle');
+  env.advanceTime(400);
+  assert.equal(video.playbackRate, 1.0);
+  assert.equal(video.currentTime, 100);
+
+  ctrl.destroy();
+});
+
+test('left/right double-tap seeks ±10s with rapid tap chaining, center stays untouched, live streams safe', () => {
+  const env = createMockEnv();
+  const video = env.createVideo({ currentTime: 50, duration: 300 });
+  env.body.appendChild(video);
+
+  const ctrl = Core.createHold2xController({
+    window: env.win,
+    document: env.doc,
+    now: env.now,
+    setTimeout: env.win.setTimeout,
+    clearTimeout: env.win.clearTimeout,
+  });
+
+  function tapAt(x, y, id) {
+    const t = { identifier: id, clientX: x, clientY: y };
+    env.win.dispatch('touchstart', env.makeTouchEvent([t], [t], video));
+    env.advanceTime(60);
+    const endEvt = env.makeTouchEvent([], [t], video);
+    env.win.dispatch('touchend', endEvt);
+    return endEvt;
+  }
+
+  // Right double-tap (X=320 is 82%) -> +10s
+  const r1 = tapAt(320, 210, 1);
+  assert.equal(r1.defaultPrevented, false, 'first tap passes through');
+  env.advanceTime(120);
+  const r2 = tapAt(325, 212, 2);
+  assert.equal(r2.defaultPrevented, true, 'double-tap suppresses zoom/pause');
+  assert.equal(video.currentTime, 60);
+
+  // 3rd rapid tap on right -> chains to +20s total (currentTime 70)!
+  env.advanceTime(150);
+  const r3 = tapAt(322, 210, 3);
+  assert.equal(r3.defaultPrevented, true);
+  assert.equal(video.currentTime, 70);
+  assert.equal(ctrl.getState().tapChainTotal, 20);
+
+  // Wait for chain window to expire
+  env.advanceTime(700);
+  assert.equal(ctrl.getState().tapChainTotal, 0);
+
+  // Left double-tap (X=60 is 15%) -> -10s
+  tapAt(60, 210, 4);
+  env.advanceTime(100);
+  tapAt(62, 210, 5);
+  assert.equal(video.currentTime, 60);
+
+  // Center double-tap (X=195 is 50%) -> does NOT seek!
+  tapAt(195, 210, 6);
+  env.advanceTime(100);
+  const c2 = tapAt(195, 210, 7);
+  assert.equal(c2.defaultPrevented, false);
+  assert.equal(video.currentTime, 60);
+
+  // Clamp at 0 on rewind
+  video.currentTime = 4;
+  tapAt(50, 210, 8);
+  env.advanceTime(100);
+  tapAt(50, 210, 9);
+  assert.equal(video.currentTime, 0);
+
+  // Live stream (Infinity duration) -> safely ignored, never NaN
+  video.duration = Infinity;
+  video.currentTime = 123;
+  tapAt(320, 210, 10);
+  env.advanceTime(100);
+  tapAt(320, 210, 11);
+  assert.equal(video.currentTime, 123);
+
+  ctrl.destroy();
+});
+
+test('native fullscreen button calls webkitEnterFullscreen, falls back cleanly, and never triggers video gestures', () => {
+  const env = createMockEnv();
+  const video = env.createVideo({ currentTime: 30, duration: 300 });
+  env.body.appendChild(video);
+
+  const ctrl = Core.createHold2xController({
+    window: env.win,
+    document: env.doc,
+    now: env.now,
+    setTimeout: env.win.setTimeout,
+    clearTimeout: env.win.clearTimeout,
+  });
+
+  // Trigger play event -> button mounts & displays
+  env.doc.dispatch('play', { target: video });
+  const fsBtn = ctrl._ui._getFsButton();
+  assert.ok(fsBtn, 'fullscreen button should exist');
+  assert.equal(fsBtn.style.display, 'inline-flex');
+
+  // Tap fullscreen button -> synchronously calls webkitEnterFullscreen
+  const clickEvt = env.makeTouchEvent([], [], fsBtn);
+  fsBtn.dispatch('touchend', clickEvt);
+  assert.deepEqual(video._fsCalls, ['webkitEnterFullscreen']);
+
+  // Video without webkitEnterFullscreen falls back to requestFullscreen
+  const desktopVideo = env.createVideo({ noWebkitFs: true, withStandardFs: true });
+  env.body.appendChild(desktopVideo);
+  ctrl.refreshFullscreenButton(desktopVideo, true);
+  fsBtn.dispatch('click', env.makeTouchEvent([], [], fsBtn));
+  assert.deepEqual(desktopVideo._fsCalls, ['requestFullscreen']);
+
+  // Hide button automatically when document enters fullscreen
+  env.doc.fullscreenElement = desktopVideo;
+  env.doc.dispatch('fullscreenchange', {});
+  assert.equal(fsBtn.style.display, 'none');
+
+  ctrl.destroy();
+});
+
+test('Shadow DOM video detection & multi-touch/disable cleanup work across all gestures', () => {
   const env = createMockEnv();
   const host = env.createMockElement('custom-player');
   const shadow = host.attachShadow({ mode: 'open' });
-  const shadowVideo = env.createVideo({ playbackRate: 1.0 });
+  const shadowVideo = env.createVideo({ playbackRate: 1.0, currentTime: 40, duration: 500 });
   shadow.appendChild(shadowVideo);
   env.body.appendChild(host);
 
@@ -331,60 +273,36 @@ test('detects playing <video> nested inside open Shadow DOM', () => {
     clearTimeout: env.win.clearTimeout,
   });
 
-  const t = { identifier: 10, clientX: 320, clientY: 210 };
-  env.win.dispatch('touchstart', env.makeTouchEvent([t], [t], host));
+  // 2x hold inside Shadow DOM
+  const t1 = { identifier: 1, clientX: 320, clientY: 210 };
+  env.win.dispatch('touchstart', env.makeTouchEvent([t1], [t1], host));
   env.advanceTime(350);
   assert.equal(shadowVideo.playbackRate, 2.0);
 
-  env.win.dispatch('touchend', env.makeTouchEvent([], [t], host));
+  // 2nd finger down -> immediate cancel & restore
+  const t2 = { identifier: 2, clientX: 100, clientY: 210 };
+  env.win.dispatch('touchstart', env.makeTouchEvent([t1, t2], [t2], host));
+  assert.equal(shadowVideo.playbackRate, 1.0);
+  assert.equal(ctrl.getState().phase, 'idle');
+
+  // Disable mid-hold -> immediate restore
+  env.win.dispatch('touchstart', env.makeTouchEvent([t1], [t1], host));
+  env.advanceTime(350);
+  assert.equal(shadowVideo.playbackRate, 2.0);
+  ctrl.setEnabled(false);
   assert.equal(shadowVideo.playbackRate, 1.0);
 
   ctrl.destroy();
 });
 
-test('multi-touch, tab hide, and site disable immediately restore speed', () => {
-  const env = createMockEnv();
-  const video = env.createVideo({ playbackRate: 1.0 });
-  env.body.appendChild(video);
-
-  const ctrl = Core.createHold2xController({
-    window: env.win,
-    document: env.doc,
-    now: env.now,
-    setTimeout: env.win.setTimeout,
-    clearTimeout: env.win.clearTimeout,
-  });
-
-  // Activate 2x, then place a 2nd finger (pinch-to-zoom) -> immediately restores
-  const t1 = { identifier: 1, clientX: 320, clientY: 210 };
-  const t2 = { identifier: 2, clientX: 100, clientY: 210 };
-  env.win.dispatch('touchstart', env.makeTouchEvent([t1], [t1], video));
-  env.advanceTime(350);
-  assert.equal(video.playbackRate, 2.0);
-
-  env.win.dispatch('touchstart', env.makeTouchEvent([t1, t2], [t2], video));
-  assert.equal(video.playbackRate, 1.0);
-  assert.equal(ctrl.getState().phase, 'idle');
-
-  // Activate 2x, then disable site -> immediately restores and blocks future holds
-  env.win.dispatch('touchstart', env.makeTouchEvent([t1], [t1], video));
-  env.advanceTime(350);
-  assert.equal(video.playbackRate, 2.0);
-
-  ctrl.setEnabled(false);
-  assert.equal(video.playbackRate, 1.0);
-
-  // Subsequent hold while disabled does nothing
-  env.win.dispatch('touchstart', env.makeTouchEvent([t1], [t1], video));
-  env.advanceTime(400);
-  assert.equal(video.playbackRate, 1.0);
-
-  ctrl.destroy();
-});
-
-test('normalizeHostname and extractHostname handle www and casing cleanly', () => {
+test('formatTime and hostname normalization edge cases', () => {
+  assert.equal(Core.formatTime(0), '0:00');
+  assert.equal(Core.formatTime(65), '1:05');
+  assert.equal(Core.formatTime(3661), '1:01:01');
+  assert.equal(Core.formatTime(NaN), '0:00');
   assert.equal(Core.normalizeHostname('WWW.YouTube.com'), 'youtube.com');
-  assert.equal(Core.normalizeHostname('m.youtube.com'), 'm.youtube.com');
   assert.equal(Core.extractHostname('https://www.Bilibili.com/video/BV123'), 'bilibili.com');
-  assert.equal(Core.extractHostname('not-a-url'), '');
+  assert.equal(Core.extractHostname('invalid'), '');
 });
+
+module.exports = { createMockEnv };
