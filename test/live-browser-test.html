@@ -141,16 +141,32 @@
 
     window.runLiveVerification = async function () {
       const log = [];
+
+      // 0. TAP #1 BEFORE ANY VIDEO PLAYS:
+      // Test hidden about:blank iframe.contentWindow.open() PopAds bypass + direct window.open on Tap #1!
+      const hiddenFrame = document.createElement('iframe');
+      hiddenFrame.style.display = 'none';
+      document.body.appendChild(hiddenFrame);
+      let iframeOpenLeaked = false;
+      const wIframe = hiddenFrame.contentWindow.open('https://popads-tap1-bypass.xyz/go', '_blank');
+      if (!wIframe || wIframe.closed !== false) iframeOpenLeaked = true;
+      hiddenFrame.remove();
+
+      window.open('https://tap1-pre-video.xyz/ad', '_blank');
+
       await setupPlayableVideo();
       const rect = video.getBoundingClientRect();
       log.push('Video ready: ' + rect.width + 'x' + rect.height + ', readyState=' + video.readyState + ', paused=' + video.paused);
 
-      // 1. Test transparent ad overlay neutralization + right-middle 2x hold
+      // Ad overlay MUST ALREADY be neutralized BEFORE Tap #1 touchstart!
+      const adOverlayBeforeTap1 = getComputedStyle(document.getElementById('ad-overlay')).pointerEvents;
+      log.push('Ad overlay BEFORE Tap #1 pointer-events=' + adOverlayBeforeTap1);
+
+      // 1. Test right-middle 2x hold
       const rx = rect.left + rect.width * 0.82;
       const ry = rect.top + rect.height * 0.50;
       dispatchTouch('touchstart', video, rx, ry, 1, true);
       const adOverlayStyle = getComputedStyle(document.getElementById('ad-overlay')).pointerEvents;
-      log.push('Ad overlay neutralized pointer-events=' + adOverlayStyle);
 
       await new Promise((r) => setTimeout(r, 420));
       const rateDuringHold = video.playbackRate;
@@ -182,7 +198,7 @@
       const fsVisibleBefore = fsBtn ? getComputedStyle(fsBtn).display : 'missing';
       if (fsBtn) {
         fsBtn.click();
-        fsBtn.click(); // rapid 2nd click must be blocked by 1200ms cooldown!
+        fsBtn.click();
       }
       log.push('Fullscreen btn before=' + fsVisibleBefore + ', fsCallsAfterDoubleClick=' + window.__testMetrics.fsCalls);
 
@@ -192,7 +208,7 @@
       fakeClose.dispatchEvent(fakeCloseEvt);
       log.push('Fake close × defaultPrevented=' + fakeCloseEvt.defaultPrevented);
 
-      // 5. Test closing video modal with 3 simultaneous ad traps (window.open, about:blank, form.submit)
+      // 5. Test closing video modal with 3 simultaneous ad traps
       document.getElementById('real-close').click();
       const shieldHost = document.getElementById('__popshield_ui_host__');
       const toastVisible = Boolean(shieldHost && shieldHost.shadowRoot.querySelector('.popshield-toast.visible'));
@@ -202,6 +218,8 @@
                ', uncaughtErrors=' + window.__testMetrics.uncaughtErrors.length);
 
       const summary = {
+        iframeBypassBlocked: !iframeOpenLeaked,
+        adOverlayNeutralizedBeforeTap1: adOverlayBeforeTap1 === 'none',
         adOverlayNeutralized: adOverlayStyle === 'none',
         rateDuringHold,
         pillVisible,

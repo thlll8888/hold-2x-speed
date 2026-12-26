@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         防亂跳廣告頁護盾 (Video Popup Shield)
 // @namespace    https://github.com/thlll8888/hold-2x-speed
-// @version      1.1.0
-// @description  開片、睇片同閂片時攔截偷偷彈出的陌生廣告分頁、假關閉掣跳轉與透明誤觸層，不觸發網站反 AdBlock 封鎖，並附「仍要開啟」防誤殺提示。
+// @version      1.2.0
+// @description  從第一下點擊就開始防！開片、睇片同閂片時攔截陌生廣告彈窗、隱藏 iframe 偷開分頁、假關閉掣與透明誤觸層，不觸發反 AdBlock 封鎖。
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  auto
@@ -18,22 +18,23 @@
   window.__popupShieldUserscriptInitialized = true;
 
 /**
- * Popup & Click-Hijack Shield — Core Engine (v2.0)
+ * Popup & Click-Hijack Shield — Core Engine (v1.2.0)
  *
- * Protects video viewing (opening, playing, AND closing videos/fullscreen) on iOS / iPadOS Safari
- * WITHOUT blocking ad network requests (so it does not trigger website Anti-AdBlock walls):
- *  1. Intercepts surprise cross-site window.open() pop-unders (including 2-step about:blank
- *     redirects, URL objects, and protocol-relative URLs) with a convincing dummy window proxy.
- *  2. Tracks `pageHasEverHadVideo` + 15-second Post-Video-Close High-Alert Window triggered on
- *     webkitendfullscreen, fullscreenchange, pause, ended, and video removal — catching ads that
- *     fire right when you close a video or exit fullscreen!
- *  3. Blocks cross-site HTMLFormElement.prototype.submit() / requestSubmit() pop-under bypasses.
- *  4. Blocks programmatic / detached cross-site <a>.click() redirects (both _blank & same-tab).
- *  5. Blocks fake close-button / overlay cross-site anchors (e.g. `×`, `✕`, `X`, empty icons)
- *     in capture-phase click & touchend, while preserving all same-site & readable external links.
- *  6. Non-destructively neutralizes transparent click-stealing overlays over videos.
- *  7. Neutralizes dynamically injected cross-site <meta http-equiv="refresh"> redirects.
- *  8. Always shows a compact bottom toast with a 1-tap "仍要開啟" fallback.
+ * Hardened against Tap #1 pop-unders, iframe-embedded players, and video-close redirects
+ * WITHOUT blocking ad network requests (avoids triggering Anti-AdBlock walls):
+ *  1. Blocks surprise cross-site window.open() & about:blank 2-step redirects FROM TAP #1
+ *     (even before a lazy-loaded <video> appears or when the video lives inside an <iframe>),
+ *     returning a convincing dummy window proxy to fool anti-popup-blocker checks.
+ *  2. Blocks the classic PopAds/PropellerAds Tap #1 bypass: dynamically appended hidden
+ *     `about:blank` <iframe> grabbing a fresh `iframe.contentWindow.open()`!
+ *  3. Recognizes both <video> AND large player <iframe> elements; scans proactively on
+ *     DOMContentLoaded/load so transparent click-hijack overlays are neutralized BEFORE Tap #1.
+ *  4. Blocks opacity:0 cross-site hijack anchors even when they contain fake hidden text ("Play").
+ *  5. Keeps a 15-second Post-Video-Close High-Alert Window on webkitendfullscreen, pause,
+ *     ended, and video removal; blocks form.submit(), detached a.click(), fake `×` close links,
+ *     and dynamic cross-site <meta http-equiv="refresh">.
+ *  6. Always allows same-site links, trusted OAuth/payment domains, and real visible external
+ *     links tapped by the user — plus a 1-tap "仍要開啟" toast fallback.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -50,6 +51,8 @@
     toastDurationMs: 4000,
     minVideoWidth: 80,
     minVideoHeight: 45,
+    minPlayerIframeWidth: 240,
+    minPlayerIframeHeight: 140,
     overlayMinOverlapRatio: 0.4,
     overlayFixedMinZIndex: 1000,
     overlayAbsoluteMinZIndex: 9999,
@@ -176,31 +179,48 @@
     return videos;
   }
 
-  function getVisibleVideos(doc, win, config) {
-    const videos = collectAllVideos(doc);
+  /**
+   * Collects both visible <video> elements AND large player-sized <iframe> elements
+   * (many streaming sites embed the actual video inside an iframe while putting ad overlays
+   * on the top page).
+   */
+  function getVisibleMediaTargets(doc, win, config) {
     const visible = [];
     const vw = win.innerWidth || 0;
     const vh = win.innerHeight || 0;
 
-    for (let i = 0; i < videos.length; i++) {
-      const v = videos[i];
-      const rect = v && v.getBoundingClientRect ? v.getBoundingClientRect() : null;
-      if (!rect || rect.width < config.minVideoWidth || rect.height < config.minVideoHeight) {
-        continue;
-      }
+    function isElementVisible(el, minW, minH) {
+      const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (!rect || rect.width < minW || rect.height < minH) return null;
       if (vw > 0 && vh > 0) {
         if (rect.right <= 0 || rect.left >= vw || rect.bottom <= 0 || rect.top >= vh) {
-          continue;
+          return null;
         }
       }
       if (typeof win.getComputedStyle === 'function') {
-        const st = win.getComputedStyle(v);
+        const st = win.getComputedStyle(el);
         if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) {
-          continue;
+          return null;
         }
       }
-      visible.push({ video: v, rect });
+      return rect;
     }
+
+    const videos = collectAllVideos(doc);
+    for (let i = 0; i < videos.length; i++) {
+      const rect = isElementVisible(videos[i], config.minVideoWidth, config.minVideoHeight);
+      if (rect) visible.push({ element: videos[i], rect, kind: 'video' });
+    }
+
+    if (typeof doc.querySelectorAll === 'function') {
+      const iframes = doc.querySelectorAll('iframe');
+      for (let i = 0; i < iframes.length; i++) {
+        const f = iframes[i];
+        const rect = isElementVisible(f, config.minPlayerIframeWidth, config.minPlayerIframeHeight);
+        if (rect) visible.push({ element: f, rect, kind: 'iframe' });
+      }
+    }
+
     return visible;
   }
 
@@ -212,8 +232,8 @@
     const bottom = Math.min(a.bottom, b.bottom);
     if (right <= left || bottom <= top) return 0;
     const interArea = (right - left) * (bottom - top);
-    const videoArea = b.width * b.height;
-    return videoArea > 0 ? interArea / videoArea : 0;
+    const baseArea = b.width * b.height;
+    return baseArea > 0 ? interArea / baseArea : 0;
   }
 
   function pointNearRect(x, y, rect, pad) {
@@ -255,29 +275,24 @@
     return noColor && noImg;
   }
 
-  function isClickHijackOverlay(el, video, videoRect, win, pageHref, config) {
-    if (!el || !video || el === video) return false;
+  function isClickHijackOverlay(el, mediaEl, mediaRect, win, pageHref, config) {
+    if (!el || !mediaEl || el === mediaEl) return false;
     if (isOwnOrCompanionUi(el)) return false;
 
     const tag = (el.tagName || '').toUpperCase();
-    if (tag === 'HTML' || tag === 'BODY' || tag === 'VIDEO') return false;
-    if (typeof el.contains === 'function' && el.contains(video)) return false;
+    if (tag === 'HTML' || tag === 'BODY' || tag === 'VIDEO' || tag === 'IFRAME') return false;
+    if (typeof el.contains === 'function' && el.contains(mediaEl)) return false;
 
     if (typeof el.querySelector === 'function') {
-      if (el.querySelector('video, button, input, select, textarea, [role="slider"]')) {
+      if (el.querySelector('video, iframe, button, input, select, textarea, [role="slider"]')) {
         return false;
       }
-    }
-
-    const text = (el.textContent || '').replace(/\s+/g, '').trim();
-    if (text.length > config.maxMeaningfulTextLen) {
-      return false;
     }
 
     const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
     if (!rect || rect.width < 60 || rect.height < 50) return false;
 
-    const overlap = rectOverlapRatio(rect, videoRect);
+    const overlap = rectOverlapRatio(rect, mediaRect);
     if (overlap < config.overlayMinOverlapRatio) return false;
 
     const style = typeof win.getComputedStyle === 'function' ? win.getComputedStyle(el) : null;
@@ -285,12 +300,22 @@
       return false;
     }
 
-    // Case 1: Cross-site <a> covering a large portion of the video
+    const isZeroOpacity = Boolean(style && style.opacity === '0');
+    const text = (el.textContent || '').replace(/\s+/g, '').trim();
+
+    // Case 1: Cross-site <a> covering a large portion of the video/iframe
+    // Even if it hides fake text like "Play" inside opacity:0, it's a trap!
     if (tag === 'A' && el.href && isCrossSiteUntrusted(el.href, pageHref)) {
-      return true;
+      if (isZeroOpacity || text.length <= config.maxMeaningfulTextLen || overlap >= 0.6) {
+        return true;
+      }
     }
 
-    // Case 2: Very high-z-index invisible / empty overlay positioned on top of the video
+    if (!isZeroOpacity && text.length > config.maxMeaningfulTextLen) {
+      return false;
+    }
+
+    // Case 2: Very high-z-index invisible / empty overlay positioned on top of the video/iframe
     if (style) {
       const pos = style.position;
       const z = parseInt(style.zIndex, 10);
@@ -302,7 +327,7 @@
       const highFixed = pos === 'fixed' && !isNaN(z) && z >= config.overlayFixedMinZIndex;
       const highAbsolute = pos === 'absolute' && !isNaN(z) && z >= config.overlayAbsoluteMinZIndex;
       const isInvisible =
-        style.opacity === '0' ||
+        isZeroOpacity ||
         (hasTransparentBackground(style) &&
           !(typeof el.querySelector === 'function' && el.querySelector('img, svg, canvas')));
 
@@ -577,6 +602,9 @@
     const formProto =
       opts.formPrototype ||
       (win && win.HTMLFormElement ? win.HTMLFormElement.prototype : null);
+    const nodeProto =
+      opts.nodePrototype ||
+      (win && win.Node ? win.Node.prototype : null);
 
     if (!win || !doc) {
       throw new Error('PopupShieldCore requires window and document');
@@ -586,10 +614,12 @@
     let pageHasEverHadVideo = collectAllVideos(doc).length > 0;
     let lastVideoAlertAt = 0;
     let lastNormalExternalLinkTapAt = 0;
+    let lastNormalExternalLinkHref = '';
     let bypassOnce = false;
     let scanTimer = null;
     let stats = {
       blockedWindowOpen: 0,
+      blockedIframeOpen: 0,
       blockedAnchorClick: 0,
       blockedFormSubmit: 0,
       blockedOverlayClick: 0,
@@ -604,6 +634,10 @@
       formProto && typeof formProto.submit === 'function' ? formProto.submit : null;
     const originalFormRequestSubmit =
       formProto && typeof formProto.requestSubmit === 'function' ? formProto.requestSubmit : null;
+    const originalAppendChild =
+      nodeProto && typeof nodeProto.appendChild === 'function' ? nodeProto.appendChild : null;
+    const originalInsertBefore =
+      nodeProto && typeof nodeProto.insertBefore === 'function' ? nodeProto.insertBefore : null;
 
     const toast = createToastController(
       doc,
@@ -634,77 +668,133 @@
       return lastVideoAlertAt > 0 && nowFn() - lastVideoAlertAt <= config.videoAlertWindowMs;
     }
 
-    function isRecentNormalExternalLinkTap() {
-      return lastNormalExternalLinkTapAt > 0 && nowFn() - lastNormalExternalLinkTapAt <= 900;
+    function isRecentNormalExternalLinkTap(targetUrl) {
+      if (!(lastNormalExternalLinkTapAt > 0 && nowFn() - lastNormalExternalLinkTapAt <= 900)) {
+        return false;
+      }
+      // If we know which readable external link the user tapped, make sure the popup
+      // is actually going to that same domain (prevents piggyback pop-unders on normal links!)
+      if (targetUrl && lastNormalExternalLinkHref) {
+        return isSameSiteUrl(targetUrl, lastNormalExternalLinkHref);
+      }
+      return true;
     }
 
-    function isVideoPageContext() {
+    function isMediaPageContext() {
       if (pageHasEverHadVideo) return true;
-      if (collectAllVideos(doc).length > 0) {
+      const targets = getVisibleMediaTargets(doc, win, config);
+      if (targets.length > 0) {
         pageHasEverHadVideo = true;
         return true;
       }
       return false;
     }
 
+    /**
+     * Core Tap #1 protection:
+     * Any surprise cross-site untrusted window.open() (or blank pop-under) is blocked
+     * immediately from Tap #1 — even BEFORE a lazy-loaded <video> appears!
+     * Legitimate same-site popups, OAuth/payment domains, and explicit readable external
+     * link clicks always pass through cleanly.
+     */
     function shouldBlockWindowOpen(rawUrl) {
       if (!enabled || bypassOnce) return false;
       const pageHref = getPageHref();
 
+      // Always allow trusted OAuth / SSO / payment flows
       if (!isBlankOrEmptyUrl(rawUrl) && isTrustedExternalUrl(rawUrl, pageHref)) {
         return false;
       }
 
+      // Always allow same-site http(s) URLs
       if (!isBlankOrEmptyUrl(rawUrl) && isSameSiteUrl(rawUrl, pageHref)) {
         return false;
       }
 
-      const inAlertWindow = isInVideoAlertWindow();
-      const onVideoPage = isVideoPageContext();
-
-      // 2-step pop-under (`window.open('')` or `about:blank`) during video play/close window
+      // Blank / about:blank 2-step pop-under: block from Tap #1 unless user tapped a normal link
       if (isBlankOrEmptyUrl(rawUrl)) {
-        return inAlertWindow || (onVideoPage && !isRecentNormalExternalLinkTap());
+        return !isRecentNormalExternalLinkTap('');
       }
 
-      // If user explicitly tapped a readable external link outside the video, allow it!
-      if (isRecentNormalExternalLinkTap()) {
+      // Cross-site untrusted URL: allow ONLY if user just tapped a readable external link to it
+      if (isRecentNormalExternalLinkTap(rawUrl)) {
         return false;
       }
 
-      // Cross-site window.open: block on video interaction, post-video-close window,
-      // or anywhere on a video page when user did NOT tap a readable external link!
-      if (inAlertWindow) return true;
-      if (onVideoPage) return true;
-
-      return false;
+      return true;
     }
 
-    // Layer 1: Intercept window.open
-    function guardedWindowOpen(url, target, features) {
-      if (shouldBlockWindowOpen(url)) {
-        stats.blockedWindowOpen += 1;
-        const pageHref = getPageHref();
-        const parsed = parseUrlSafe(url, pageHref);
-        toast.showBlocked(isHttpUrl(parsed) ? parsed.href : '');
-        return createDummyWindow(function (lateUrl) {
-          const lateParsed = parseUrlSafe(lateUrl, pageHref);
-          if (isHttpUrl(lateParsed) && !isSameSiteUrl(lateParsed.href, pageHref)) {
-            toast.showBlocked(lateParsed.href);
+    function createGuardedOpen(fallbackOriginal, isFromChildIframe) {
+      return function guardedWindowOpen(url, target, features) {
+        if (shouldBlockWindowOpen(url)) {
+          if (isFromChildIframe) {
+            stats.blockedIframeOpen += 1;
+          } else {
+            stats.blockedWindowOpen += 1;
           }
-        });
-      }
-      if (originalWindowOpen) {
-        return originalWindowOpen.call(win, url, target, features);
-      }
-      return null;
+          const pageHref = getPageHref();
+          const parsed = parseUrlSafe(url, pageHref);
+          toast.showBlocked(isHttpUrl(parsed) ? parsed.href : '');
+          return createDummyWindow(function (lateUrl) {
+            const lateParsed = parseUrlSafe(lateUrl, pageHref);
+            if (isHttpUrl(lateParsed) && !isSameSiteUrl(lateParsed.href, pageHref)) {
+              toast.showBlocked(lateParsed.href);
+            }
+          });
+        }
+        if (fallbackOriginal) {
+          return fallbackOriginal.call(this || win, url, target, features);
+        }
+        return null;
+      };
     }
 
+    // Layer 1: Intercept main window.open
+    const guardedMainOpen = createGuardedOpen(originalWindowOpen, false);
     try {
-      win.open = guardedWindowOpen;
+      win.open = guardedMainOpen;
     } catch (_) {}
 
-    // Layer 2: Intercept programmatic / detached cross-site <a>.click()
+    // Layer 1B: Intercept the classic PopAds / PropellerAds Tap #1 bypass!
+    // Ad scripts append a hidden `about:blank` <iframe> and immediately call `iframe.contentWindow.open(...)`
+    // to obtain an unpatched browser `window.open`. We patch its `contentWindow.open` on insertion!
+    function patchChildIframeWindow(node) {
+      if (!enabled || !node || (node.tagName || '').toUpperCase() !== 'IFRAME') return;
+      try {
+        const cw = node.contentWindow;
+        if (!cw || typeof cw.open !== 'function' || cw.__popshieldOpenPatched) return;
+        const origChildOpen = cw.open;
+        cw.open = createGuardedOpen(origChildOpen, true);
+        cw.__popshieldOpenPatched = true;
+      } catch (_) {
+        // Cross-origin iframe — cannot access contentWindow, which is normal and safe.
+      }
+    }
+
+    let appendPatched = false;
+    let insertBeforePatched = false;
+    if (nodeProto && originalAppendChild) {
+      try {
+        nodeProto.appendChild = function (child) {
+          const result = originalAppendChild.apply(this, arguments);
+          patchChildIframeWindow(child);
+          return result;
+        };
+        appendPatched = true;
+      } catch (_) {}
+    }
+    if (nodeProto && originalInsertBefore) {
+      try {
+        nodeProto.insertBefore = function (newNode, refNode) {
+          const result = originalInsertBefore.apply(this, arguments);
+          patchChildIframeWindow(newNode);
+          return result;
+        };
+        insertBeforePatched = true;
+      } catch (_) {}
+    }
+
+    // Layer 2: Intercept programmatic / detached cross-site <a>.click() (from Tap #1!)
     function guardedAnchorClick() {
       const anchor = this;
       if (enabled && !bypassOnce && anchor && anchor.href) {
@@ -717,7 +807,11 @@
               : null;
           const hiddenOrTiny = !rect || rect.width < 4 || rect.height < 4;
 
-          if (detached || hiddenOrTiny || isInVideoAlertWindow() || isVideoPageContext()) {
+          if (
+            detached ||
+            hiddenOrTiny ||
+            !isRecentNormalExternalLinkTap(anchor.href)
+          ) {
             stats.blockedAnchorClick += 1;
             toast.showBlocked(anchor.href);
             return;
@@ -747,7 +841,7 @@
 
       const target = (form.target || (form.getAttribute && form.getAttribute('target')) || '').toLowerCase();
       const detached = form.isConnected === false;
-      if (detached || target === '_blank' || isInVideoAlertWindow() || isVideoPageContext()) {
+      if (detached || target === '_blank' || isInVideoAlertWindow() || isMediaPageContext()) {
         return true;
       }
       return false;
@@ -794,12 +888,12 @@
 
     // Layer 4: Neutralize transparent overlays & dynamically injected meta-refresh redirects
     function neutralizeMetaRefresh() {
-      if (!enabled || !isVideoPageContext() || typeof doc.querySelectorAll !== 'function') return;
+      if (!enabled || typeof doc.querySelectorAll !== 'function') return;
       const metas = doc.querySelectorAll('meta');
       const pageHref = getPageHref();
       for (let i = 0; i < metas.length; i++) {
         const m = metas[i];
-        const equiv = (m.getAttribute && m.getAttribute('http-equiv') || '').toLowerCase();
+        const equiv = ((m.getAttribute && m.getAttribute('http-equiv')) || '').toLowerCase();
         if (equiv !== 'refresh') continue;
         const content = (m.getAttribute && m.getAttribute('content')) || '';
         const match = /url\s*=\s*['"]?([^'";\s]+)/i.exec(content);
@@ -817,11 +911,11 @@
       if (!enabled) return 0;
       neutralizeMetaRefresh();
 
-      const visibleVideos = getVisibleVideos(doc, win, config);
-      if (visibleVideos.length > 0) {
+      const mediaTargets = getVisibleMediaTargets(doc, win, config);
+      if (mediaTargets.length > 0) {
         pageHasEverHadVideo = true;
       }
-      if (!visibleVideos.length) return 0;
+      if (!mediaTargets.length) return 0;
 
       const pageHref = getPageHref();
       const candidates = new Set();
@@ -834,16 +928,16 @@
       if (typeof doc.querySelectorAll === 'function') {
         const anchors = doc.querySelectorAll('a[href]');
         for (let i = 0; i < anchors.length; i++) candidates.add(anchors[i]);
-        const divs = doc.querySelectorAll('div, ins, iframe, span');
+        const divs = doc.querySelectorAll('div, ins, span');
         for (let i = 0; i < divs.length && i < 250; i++) candidates.add(divs[i]);
       }
 
       let count = 0;
       candidates.forEach(function (el) {
         if (el.getAttribute && el.getAttribute('data-popshield-neutralized') === '1') return;
-        for (let i = 0; i < visibleVideos.length; i++) {
-          const item = visibleVideos[i];
-          if (isClickHijackOverlay(el, item.video, item.rect, win, pageHref, config)) {
+        for (let i = 0; i < mediaTargets.length; i++) {
+          const item = mediaTargets[i];
+          if (isClickHijackOverlay(el, item.element, item.rect, win, pageHref, config)) {
             if (el.style) {
               if (typeof el.style.setProperty === 'function') {
                 el.style.setProperty('pointer-events', 'none', 'important');
@@ -867,30 +961,36 @@
     function recordPointerInteraction(x, y, target) {
       if (!enabled || isOwnOrCompanionUi(target)) return;
 
-      const visibleVideos = getVisibleVideos(doc, win, config);
-      if (visibleVideos.length > 0) {
+      const mediaTargets = getVisibleMediaTargets(doc, win, config);
+      if (mediaTargets.length > 0) {
         pageHasEverHadVideo = true;
       }
 
-      let nearVideo = false;
-      for (let i = 0; i < visibleVideos.length; i++) {
-        if (pointNearRect(x, y, visibleVideos[i].rect, config.videoPaddingPx)) {
-          nearVideo = true;
+      let nearMedia = false;
+      for (let i = 0; i < mediaTargets.length; i++) {
+        if (pointNearRect(x, y, mediaTargets[i].rect, config.videoPaddingPx)) {
+          nearMedia = true;
           break;
         }
       }
 
-      if (nearVideo) {
+      if (nearMedia) {
         markVideoActivity();
         neutralizeOverlaysAtPoint(x, y);
         return;
       }
 
-      // If the user explicitly taps a readable visible link outside any video, remember it
+      // If user explicitly taps a readable, VISIBLE external link outside any video/iframe, allow it
       if (target && typeof target.closest === 'function') {
         const a = target.closest('a[href]');
-        if (a && (a.textContent || '').replace(/\s+/g, '').trim().length > config.maxMeaningfulTextLen) {
-          lastNormalExternalLinkTapAt = nowFn();
+        if (a && a.href) {
+          const style = typeof win.getComputedStyle === 'function' ? win.getComputedStyle(a) : null;
+          const isVisible = !style || (style.opacity !== '0' && style.visibility !== 'hidden');
+          const text = (a.textContent || '').replace(/\s+/g, '').trim();
+          if (isVisible && text.length > config.maxMeaningfulTextLen) {
+            lastNormalExternalLinkTapAt = nowFn();
+            lastNormalExternalLinkHref = a.href;
+          }
         }
       }
     }
@@ -906,7 +1006,7 @@
       recordPointerInteraction(e.clientX, e.clientY, e.target);
     }
 
-    // Layer 5: Capture-phase click guard (catches fake close `×` links, overlay links, synthetic clicks)
+    // Layer 5: Capture-phase click guard (blocks Tap #1 invisible/overlay links & fake close `×` links)
     function onCaptureClick(e) {
       if (!enabled || bypassOnce || isOwnOrCompanionUi(e.target)) return;
       if (!e.target || typeof e.target.closest !== 'function') return;
@@ -917,10 +1017,7 @@
       const pageHref = getPageHref();
       if (!isCrossSiteUntrusted(anchor.href, pageHref)) return;
 
-      const onVideoPage = isVideoPageContext();
-      if (!onVideoPage && !isInVideoAlertWindow()) return;
-
-      // Synthetic JS-dispatched click on a cross-site anchor on a video page -> block!
+      // Block ANY untrusted synthetic click on a cross-site anchor immediately
       if (e.isTrusted === false) {
         stats.blockedOverlayClick += 1;
         if (e.cancelable !== false) e.preventDefault();
@@ -930,11 +1027,26 @@
         return;
       }
 
+      const style = typeof win.getComputedStyle === 'function' ? win.getComputedStyle(anchor) : null;
+      const isZeroOpacity = Boolean(style && style.opacity === '0');
       const text = (anchor.textContent || '').replace(/\s+/g, '').trim();
       const isShortOrIconOnly = text.length <= config.maxMeaningfulTextLen;
       const targetAttr = (anchor.target || (anchor.getAttribute && anchor.getAttribute('target')) || '').toLowerCase();
 
-      // Fake close buttons (`×`, `✕`, `X`, empty icon) pointing cross-site during/after video -> block!
+      // Invisible (opacity:0) cross-site trap link -> ALWAYS block on Tap #1!
+      if (isZeroOpacity) {
+        stats.blockedOverlayClick += 1;
+        if (e.cancelable !== false) e.preventDefault();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        e.stopPropagation();
+        toast.showBlocked(anchor.href);
+        return;
+      }
+
+      const onMediaPage = isMediaPageContext();
+      if (!onMediaPage && !isInVideoAlertWindow()) return;
+
+      // Fake close buttons (`×`, `✕`, `X`, empty icon) pointing cross-site -> block!
       if (isShortOrIconOnly && (targetAttr === '_blank' || isInVideoAlertWindow())) {
         stats.blockedOverlayClick += 1;
         if (e.cancelable !== false) e.preventDefault();
@@ -944,22 +1056,22 @@
         return;
       }
 
-      // Cross-site anchor overlapping or bordering a visible video -> block!
-      const visibleVideos = getVisibleVideos(doc, win, config);
+      // Cross-site anchor overlapping or bordering a visible video or player iframe -> block on Tap #1!
+      const mediaTargets = getVisibleMediaTargets(doc, win, config);
       const anchorRect =
         typeof anchor.getBoundingClientRect === 'function'
           ? anchor.getBoundingClientRect()
           : null;
 
-      for (let i = 0; i < visibleVideos.length; i++) {
-        const vRect = visibleVideos[i].rect;
-        const clickNearVideo =
+      for (let i = 0; i < mediaTargets.length; i++) {
+        const mRect = mediaTargets[i].rect;
+        const clickNearMedia =
           typeof e.clientX === 'number' &&
           typeof e.clientY === 'number' &&
-          pointNearRect(e.clientX, e.clientY, vRect, config.videoPaddingPx);
-        const heavyOverlap = anchorRect && rectOverlapRatio(anchorRect, vRect) >= 0.3;
+          pointNearRect(e.clientX, e.clientY, mRect, config.videoPaddingPx);
+        const heavyOverlap = anchorRect && rectOverlapRatio(anchorRect, mRect) >= 0.3;
 
-        if (clickNearVideo && (heavyOverlap || isShortOrIconOnly)) {
+        if (clickNearMedia && (heavyOverlap || isShortOrIconOnly)) {
           stats.blockedOverlayClick += 1;
           if (e.cancelable !== false) e.preventDefault();
           if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
@@ -970,23 +1082,33 @@
       }
     }
 
-    // Video lifecycle listeners: keep the 15-second shield hot whenever a video plays, pauses,
-    // closes, or exits native/web fullscreen!
     function onVideoLifecycleEvent(e) {
       if (!enabled) return;
       const target = e && e.target;
       if (target && target.tagName === 'VIDEO') {
         markVideoActivity();
-      } else if (e && (e.type === 'fullscreenchange' || e.type === 'webkitfullscreenchange' || e.type === 'webkitendfullscreen')) {
-        if (pageHasEverHadVideo || collectAllVideos(doc).length > 0) {
+      } else if (
+        e &&
+        (e.type === 'fullscreenchange' ||
+          e.type === 'webkitfullscreenchange' ||
+          e.type === 'webkitendfullscreen')
+      ) {
+        if (pageHasEverHadVideo || isMediaPageContext()) {
           markVideoActivity();
         }
       }
     }
 
+    function onDomReadyScan() {
+      if (!enabled) return;
+      neutralizeOverlaysAtPoint();
+    }
+
     win.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
     win.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true });
     win.addEventListener('click', onCaptureClick, { capture: true });
+    doc.addEventListener('DOMContentLoaded', onDomReadyScan);
+    win.addEventListener('load', onDomReadyScan);
 
     doc.addEventListener('play', onVideoLifecycleEvent, true);
     doc.addEventListener('pause', onVideoLifecycleEvent, true);
@@ -1001,7 +1123,6 @@
       try {
         observer = new win.MutationObserver(function (mutations) {
           if (!enabled) return;
-          // If a <video> was just removed (user closed a video modal!), arm the 15s close-shield!
           if (Array.isArray(mutations)) {
             for (let i = 0; i < mutations.length; i++) {
               const removed = mutations[i].removedNodes || [];
@@ -1022,11 +1143,14 @@
           scanTimer = setTimer(function () {
             scanTimer = null;
             neutralizeOverlaysAtPoint();
-          }, 300);
+          }, 200);
         });
         observer.observe(doc.documentElement, { childList: true, subtree: true });
       } catch (_) {}
     }
+
+    // Immediate initial scan in case DOM already has video/iframe overlays
+    neutralizeOverlaysAtPoint();
 
     function setEnabled(nextEnabled) {
       enabled = Boolean(nextEnabled);
@@ -1057,6 +1181,8 @@
       win.removeEventListener('touchstart', onTouchStart, { capture: true });
       win.removeEventListener('pointerdown', onPointerDown, { capture: true });
       win.removeEventListener('click', onCaptureClick, { capture: true });
+      doc.removeEventListener('DOMContentLoaded', onDomReadyScan);
+      win.removeEventListener('load', onDomReadyScan);
       doc.removeEventListener('play', onVideoLifecycleEvent, true);
       doc.removeEventListener('pause', onVideoLifecycleEvent, true);
       doc.removeEventListener('ended', onVideoLifecycleEvent, true);
@@ -1082,6 +1208,16 @@
       if (formRequestSubmitPatched && formProto && originalFormRequestSubmit) {
         try {
           formProto.requestSubmit = originalFormRequestSubmit;
+        } catch (_) {}
+      }
+      if (appendPatched && nodeProto && originalAppendChild) {
+        try {
+          nodeProto.appendChild = originalAppendChild;
+        } catch (_) {}
+      }
+      if (insertBeforePatched && nodeProto && originalInsertBefore) {
+        try {
+          nodeProto.insertBefore = originalInsertBefore;
         } catch (_) {}
       }
     }

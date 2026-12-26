@@ -335,3 +335,97 @@ test('blocks ads when CLOSING video or exiting fullscreen (after watching 10 min
 
   shield.destroy();
 });
+
+test('TAP #1 PROTECTION: blocks surprise popup BEFORE any <video> exists, hidden iframe.contentWindow.open() bypass, opacity:0 Play link, and player iframe overlays', () => {
+  const env = createShieldEnv('https://stream-hub.example.com/movie/7');
+  // Notice: ZERO <video> elements in DOM yet! (Simulates lazy-loaded video or iframe player on Tap #1)
+
+  const iframeOpenedUrls = [];
+  const nodeProto = {
+    appendChild(child) {
+      return child;
+    },
+    insertBefore(child) {
+      return child;
+    },
+  };
+
+  const shield = Shield.createPopupShieldController({
+    window: env.win,
+    document: env.doc,
+    anchorPrototype: env.anchorProto,
+    nodePrototype: nodeProto,
+    now: env.now,
+    setTimeout: env.win.setTimeout,
+    clearTimeout: env.win.clearTimeout,
+  });
+
+  // 1. VERY FIRST TAP before <video> exists fires window.open('https://first-tap-ad.xyz') -> BLOCKED!
+  const w1 = env.win.open('https://first-tap-ad.xyz/pop', '_blank');
+  assert.equal(env.openedUrls.length, 0, 'Tap #1 cross-site window.open before video load must be blocked');
+  assert.ok(w1 && w1.closed === false);
+
+  // 2. Classic PopAds / PropellerAds Tap #1 bypass: append hidden about:blank iframe and call iframe.contentWindow.open()
+  const hiddenIframe = {
+    tagName: 'IFRAME',
+    contentWindow: {
+      open(url) {
+        iframeOpenedUrls.push(url);
+        return { leaked: true };
+      },
+    },
+  };
+  nodeProto.appendChild(hiddenIframe);
+  const w2 = hiddenIframe.contentWindow.open('https://popads-bypass.xyz/tap1', '_blank');
+  assert.equal(iframeOpenedUrls.length, 0, 'hidden iframe.contentWindow.open() bypass must be blocked on Tap #1');
+  assert.ok(w2 && w2.closed === false);
+  assert.equal(shield.getStats().blockedIframeOpen, 1);
+
+  // 3. Opacity:0 invisible anchor with fake text ("Play Video") -> BLOCKED on Tap #1!
+  const invisibleTrap = env.createMockElement('a');
+  invisibleTrap.href = 'https://invisible-play-trap.xyz/go';
+  invisibleTrap.textContent = 'Play Video';
+  invisibleTrap.style.opacity = '0';
+  env.body.appendChild(invisibleTrap);
+  const trapClick = {
+    target: invisibleTrap,
+    clientX: 180,
+    clientY: 200,
+    isTrusted: true,
+    cancelable: true,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+  };
+  env.win.dispatch('click', trapClick);
+  assert.equal(trapClick.defaultPrevented, true, 'opacity:0 trap anchor with fake text must be blocked on Tap #1');
+
+  // 4. Player embedded inside a large <iframe> with an ad overlay over it -> neutralized on DOMContentLoaded!
+  const playerIframe = env.createMockElement('iframe');
+  playerIframe.getBoundingClientRect = () => ({ left: 0, top: 80, width: 380, height: 220, right: 380, bottom: 300 });
+  const adOverIframe = env.createMockElement('a');
+  adOverIframe.href = 'https://iframe-overlay-ad.xyz/jump';
+  adOverIframe.textContent = 'Click to Play';
+  adOverIframe.style.opacity = '0';
+  adOverIframe.getBoundingClientRect = () => ({ left: 0, top: 80, width: 380, height: 220, right: 380, bottom: 300 });
+  env.body.appendChild(playerIframe);
+  env.body.appendChild(adOverIframe);
+
+  env.doc.dispatch('DOMContentLoaded', {});
+  assert.equal(adOverIframe.style.pointerEvents, 'none', 'overlay over player iframe must be neutralized before Tap #1');
+
+  // 5. Piggyback check: tapping a real visible external link to wikipedia.org must NOT let an ad open casino.xyz!
+  const wikiLink = env.createMockElement('a');
+  wikiLink.href = 'https://wikipedia.org/wiki/Film';
+  wikiLink.textContent = '維基百科資料';
+  wikiLink.getBoundingClientRect = () => ({ left: 20, top: 600, width: 120, height: 30, right: 140, bottom: 630 });
+  env.body.appendChild(wikiLink);
+  env.win.dispatch('touchstart', env.makeTouchEvent([{ identifier: 9, clientX: 50, clientY: 615 }], null, wikiLink));
+  env.win.open('https://piggyback-casino.xyz/ad', '_blank');
+  assert.equal(env.openedUrls.length, 0, 'piggyback ad on normal link tap must still be blocked');
+  env.win.open('https://wikipedia.org/wiki/Film', '_blank');
+  assert.equal(env.openedUrls.length, 1, 'the actual tapped external link destination must be allowed');
+
+  shield.destroy();
+});
